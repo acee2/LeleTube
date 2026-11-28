@@ -48,14 +48,14 @@ final class DownloadManager: ObservableObject {
     @Published private(set) var active: [ActiveDownload] = []
     @Published var lastMessage: String?
 
-    static var downloadsFolder: URL {
+    nonisolated static var downloadsFolder: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let folder = docs.appendingPathComponent("LeleTube Downloads", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
     }
 
-    private static var indexURL: URL {
+    nonisolated private static var indexURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("downloads.json")
     }

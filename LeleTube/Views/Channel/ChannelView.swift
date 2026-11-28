@@ -180,7 +180,7 @@ struct ChannelView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(vm.response?.name ?? name ?? "")
                         .font(.title2.weight(.bold))
-                    Text([vm.response?.handle, vm.response?.subscribersCount, vm.response?.videosCount].compactMap { $0 }.joined(separator: " · "))
+                    Text([vm.response?.handle, vm.response?.subscriberCount, vm.response?.videoCount].compactMap { $0 }.joined(separator: " · "))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
