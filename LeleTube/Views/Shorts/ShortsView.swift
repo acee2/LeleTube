@@ -195,9 +195,10 @@ struct ShortPage: View {
                 }
             } else { throw StreamServiceError.noPlayableStream }
             player.replaceCurrentItem(with: item)
+            let p = player
             looper = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { _ in
-                player.seek(to: .zero)
-                player.play()
+                p.seek(to: .zero)
+                p.play()
             }
             loaded = true
         } catch {

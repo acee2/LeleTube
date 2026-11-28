@@ -19,28 +19,28 @@ struct LeleTubeApp: App {
     }
 }
 
-enum Tab: Hashable { case home, shorts, subscriptions, you }
+enum AppTab: Hashable { case home, shorts, subscriptions, you }
 
 struct RootView: View {
     @EnvironmentObject var downloads: DownloadManager
     @EnvironmentObject var player: PlayerController
-    @State private var tab: Tab = .home
+    @State private var tab: AppTab = .home
     @State private var reopen: YTVideoBox?
 
     var body: some View {
         TabView(selection: $tab) {
             HomeView()
                 .tabItem { Label("Home", systemImage: "house.fill") }
-                .tag(Tab.home)
+                .tag(AppTab.home)
             ShortsView(isActive: tab == .shorts)
                 .tabItem { Label("Shorts", systemImage: "play.rectangle.on.rectangle") }
-                .tag(Tab.shorts)
+                .tag(AppTab.shorts)
             SubscriptionsView()
                 .tabItem { Label("Subscriptions", systemImage: "rectangle.stack.badge.play") }
-                .tag(Tab.subscriptions)
+                .tag(AppTab.subscriptions)
             LibraryView()
                 .tabItem { Label("You", systemImage: "person.crop.circle") }
-                .tag(Tab.you)
+                .tag(AppTab.you)
         }
         .overlay(alignment: .bottom) {
             if player.watchScreens <= 0, tab != .shorts, let v = player.currentVideo, player.currentVideoId != nil {
