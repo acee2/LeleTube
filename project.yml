@@ -1,0 +1,43 @@
+name: LeleTube
+options:
+  bundleIdPrefix: com.lele
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+packages:
+  YouTubeKit:
+    url: https://github.com/b5i/YouTubeKit
+    revision: 6532af39da4c1612b0a1af603792419d8fb0e67f
+  StreamKit:
+    path: Packages/StreamKit
+targets:
+  LeleTube:
+    type: application
+    platform: iOS
+    sources:
+      - path: LeleTube
+        excludes:
+          - Info.plist
+    dependencies:
+      - package: YouTubeKit
+      - package: StreamKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lele.leletube
+        PRODUCT_NAME: LeleTube
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GENERATE_INFOPLIST_FILE: "NO"
+        INFOPLIST_FILE: LeleTube/Info.plist
+        SWIFT_STRICT_CONCURRENCY: minimal
+    scheme: {}

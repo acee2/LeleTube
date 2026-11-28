@@ -1,0 +1,83 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)"
+          xcodebuild -version
+
+      - name: Generate project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project LeleTube.xcodeproj \
+            -scheme LeleTube \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/LeleTube.app Payload/
+          zip -qry LeleTube.ipa Payload
+          ls -lh LeleTube.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LeleTube-ipa
+          path: LeleTube.ipa
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="build-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" LeleTube.ipa \
+            --title "LeleTube (build ${GITHUB_RUN_NUMBER})" \
+            --notes "Unsigned IPA built from ${GITHUB_SHA}. Install with Sideloadly or import into LiveContainer." \
+            --latest
+
+      - name: Save error log
+        if: failure()
+        run: |
+          touch build.log
+          grep -E "error:|warning: .*deprecated|\*\* BUILD FAILED|fatal" build.log | grep -v "^ld: warning" | head -300 > errors.txt || true
+          tail -80 build.log > tail.txt
+          git config user.name "ci-bot"
+          git config user.email "ci-bot@users.noreply.github.com"
+          git fetch origin ci-logs || true
+          git checkout --orphan ci-logs-tmp
+          git rm -rfq --cached . > /dev/null
+          mkdir -p logs && cp errors.txt tail.txt logs/
+          echo "${GITHUB_SHA}" > logs/commit.txt
+          git add -f logs
+          git commit -qm "Build log for ${GITHUB_SHA}"
+          git push -f origin HEAD:ci-logs
