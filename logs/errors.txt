@@ -1,0 +1,16 @@
+/Users/runner/work/LeleTube/LeleTube/Packages/StreamKit/Sources/StreamKit/Models/Stream.swift:48:15: warning: 'mimeType' is deprecated: Might be empty if using remote fetching method. Use `videoCodec`, `audioCodec` or `fileExtension` instead.
+/Users/runner/work/LeleTube/LeleTube/Packages/StreamKit/Sources/StreamKit/Models/Stream.swift:50:39: warning: 'mimeType' is deprecated: Might be empty if using remote fetching method. Use `videoCodec`, `audioCodec` or `fileExtension` instead.
+/Users/runner/work/LeleTube/LeleTube/Packages/StreamKit/Sources/StreamKit/Models/Stream.swift:51:14: warning: 'type' is deprecated: Might be empty if using remote fetching method. Use `videoCodec`, `audioCodec` or `fileExtension` instead.
+/Users/runner/work/LeleTube/LeleTube/Packages/StreamKit/Sources/StreamKit/Models/Stream.swift:52:14: warning: 'subtype' is deprecated: Might be empty if using remote fetching method. Use `videoCodec`, `audioCodec` or `fileExtension` instead.
+/Users/runner/work/LeleTube/LeleTube/Packages/StreamKit/Sources/StreamKit/Models/Stream.swift:54:59: warning: 'mimeType' is deprecated: Might be empty if using remote fetching method. Use `videoCodec`, `audioCodec` or `fileExtension` instead.
+/Users/runner/work/LeleTube/LeleTube/Packages/StreamKit/Sources/StreamKit/Models/Stream.swift:61:21: warning: 'type' is deprecated: Might be empty if using remote fetching method. Use `videoCodec`, `audioCodec` or `fileExtension` instead.
+/Users/runner/work/LeleTube/LeleTube/Packages/StreamKit/Sources/StreamKit/Models/Stream.swift:102:14: warning: 'type' is deprecated: Might be empty if using remote fetching method. Use `videoCodec`, `audioCodec` or `fileExtension` instead.
+/Users/runner/work/LeleTube/LeleTube/Packages/StreamKit/Sources/StreamKit/Models/Stream.swift:103:14: warning: 'subtype' is deprecated: Might be empty if using remote fetching method. Use `videoCodec`, `audioCodec` or `fileExtension` instead.
+/Users/runner/work/LeleTube/LeleTube/Packages/StreamKit/Sources/StreamKit/Models/Stream.swift:104:14: warning: 'mimeType' is deprecated: Might be empty if using remote fetching method. Use `videoCodec`, `audioCodec` or `fileExtension` instead.
+/Users/runner/work/LeleTube/LeleTube/LeleTube/Views/Library/LibraryView.swift:239:41: warning: 'videosArray' is deprecated: renamed to 'contentsArray'
+/Users/runner/work/LeleTube/LeleTube/LeleTube/Views/Watch/WatchView.swift:151:18: error: 'presentationBackground' is only available in iOS 16.4 or newer
+/Users/runner/work/LeleTube/LeleTube/LeleTube/Views/Watch/WatchView.swift:156:18: error: 'presentationBackground' is only available in iOS 16.4 or newer
+/Users/runner/work/LeleTube/LeleTube/LeleTube/Views/Watch/WatchView.swift:161:18: error: 'presentationBackground' is only available in iOS 16.4 or newer
+/Users/runner/work/LeleTube/LeleTube/LeleTube/Views/Watch/WatchView.swift:166:18: error: 'presentationBackground' is only available in iOS 16.4 or newer
+/Users/runner/work/LeleTube/LeleTube/LeleTube/Views/Watch/WatchView.swift:171:18: error: 'presentationBackground' is only available in iOS 16.4 or newer
+** BUILD FAILED **
