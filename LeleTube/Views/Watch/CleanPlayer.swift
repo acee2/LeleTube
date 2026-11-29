@@ -179,6 +179,7 @@ struct CleanPlayerView: View {
     @StateObject private var clock = PlaybackClock()
     @State private var dragY: CGFloat = 0
     @State private var localBoost = false
+    @State private var showSpeed = false
     @State private var boostEndedAt = Date.distantPast
     @StateObject private var pip = PiPBridge()
     @State private var showControls = true
@@ -255,6 +256,12 @@ struct CleanPlayerView: View {
         .scaleEffect(isFullscreen ? 1 - min(max(dragY, 0), 300) / 1200 : 1)
         .offset(y: isFullscreen ? max(dragY, 0) * 0.6 : 0)
         .animation(.lele, value: isBoosting)
+        .sheet(isPresented: $showSpeed, onDismiss: { scheduleHide() }) {
+            SpeedPicker(rate: currentRate) { setRate($0) }
+                .presentationDetents([.height(isFullscreen ? 300 : 330)])
+                .presentationDragIndicator(.visible)
+                .sheetGlass()
+        }
         .onAppear {
             clock.attach(player)
             scheduleHide()
@@ -353,17 +360,14 @@ struct CleanPlayerView: View {
                         .glassCircle()
                 }
             }
-            Menu {
-                ForEach([0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0, 5.0], id: \.self) { (r: Double) in
-                    Button {
-                        setRate(Float(r))
-                    } label: {
-                        if Float(r) == currentRate { Label(String(format: "%gx", r), systemImage: "checkmark") } else { Text(String(format: "%gx", r)) }
-                    }
-                }
+            Button {
+                Haptics.tap()
+                hideTask?.cancel()
+                showSpeed = true
             } label: {
                 pill(String(format: "%gx", currentRate), icon: "gauge.with.dots.needle.67percent")
             }
+            .buttonStyle(.pressable)
             if pip.controller != nil {
                 smallButton(pip.isActive ? "pip.exit" : "pip.enter") { pip.toggle() }
             }
@@ -574,7 +578,7 @@ struct CleanPlayerView: View {
         hideTask?.cancel()
         hideTask = Task {
             try? await Task.sleep(nanoseconds: 3_200_000_000)
-            guard !Task.isCancelled, clock.isPlaying, scrubbing == nil else { return }
+            guard !Task.isCancelled, clock.isPlaying, scrubbing == nil, !showSpeed else { return }
             withAnimation(.lele) { showControls = false }
         }
     }
@@ -690,5 +694,62 @@ enum Orientation {
     @MainActor
     static var landscapeMatchingDevice: UIInterfaceOrientationMask {
         UIDevice.current.orientation == .landscapeRight ? .landscapeLeft : .landscapeRight
+    }
+}
+
+/// Playback speed panel: big readout, all presets as chips, fine slider. Stays open until you close it.
+struct SpeedPicker: View {
+    let rate: Float
+    let onChange: (Float) -> Void
+    @State private var value: Double = 1
+    @Environment(\.dismiss) private var dismiss
+
+    private let presets: [Double] = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3, 4, 5]
+
+    var body: some View {
+        VStack(spacing: 16) {
+            HStack {
+                Text("Speed").font(.system(.headline, design: .rounded))
+                Spacer()
+                Button("Done") { dismiss() }.font(.subheadline.weight(.semibold))
+            }
+            Text(String(format: "%.2gx", value))
+                .font(.system(size: 34, weight: .bold, design: .rounded).monospacedDigit())
+                .contentTransition(.numericText())
+                .animation(.leleSnappy, value: value)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(presets, id: \.self) { p in
+                        Button {
+                            Haptics.tap()
+                            set(p)
+                        } label: {
+                            Text(p == 1 ? String(localized: "Normal") : String(format: "%gx", p))
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 14).padding(.vertical, 9)
+                                .foregroundStyle(abs(value - p) < 0.01 ? Color.black : Color.white)
+                                .background(abs(value - p) < 0.01 ? Color.white : Color.clear, in: Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.pressable)
+                        .glassCapsule(interactive: true)
+                    }
+                }
+                .padding(.horizontal, 2)
+                .padding(.vertical, 4)
+            }
+            HStack(spacing: 12) {
+                Image(systemName: "tortoise.fill").foregroundStyle(.secondary)
+                Slider(value: Binding(get: { value }, set: { set(($0 * 20).rounded() / 20) }), in: 0.25...5)
+                Image(systemName: "hare.fill").foregroundStyle(.secondary)
+            }
+        }
+        .padding(20)
+        .onAppear { value = Double(rate) }
+    }
+
+    private func set(_ v: Double) {
+        value = v
+        onChange(Float(v))
     }
 }
