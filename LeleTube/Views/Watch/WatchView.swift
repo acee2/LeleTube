@@ -144,9 +144,17 @@ struct WatchView: View {
             isVisible = true
             player.watchScreens += 1
             player.currentVideo = video
-            player.onFinished = {
-                if Prefs.autoplay, let next = vm.nextVideo { autoNext = next }
+            player.upNext = vm.related.compactMap { $0 as? YTVideo }
+        }
+        .onChange(of: vm.related.count) { _ in
+            if isVisible, player.currentVideo?.videoId == video.videoId {
+                player.upNext = vm.related.compactMap { $0 as? YTVideo }
             }
+        }
+        .onChange(of: player.currentVideo?.videoId) { newId in
+            // "Next" from the player / lock screen / autoplay → show the new video's page.
+            guard isVisible, let newId, newId != video.videoId, let v = player.currentVideo else { return }
+            autoNext = v
         }
         .navigationDestination(isPresented: Binding(get: { autoNext != nil }, set: { if !$0 { autoNext = nil } })) {
             if let next = autoNext { WatchView(video: next) }

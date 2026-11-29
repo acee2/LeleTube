@@ -34,6 +34,11 @@ public struct Stream: Sendable {
     /// Earliest time YouTube serves `url`. A request before that can fail with 403 for the lifetime of the URL,
     /// so call `waitUntilAvailable()` before requesting `url` yourself.
     public let availableAt: Date
+
+    /// LeleTube addition: language track info for multi-language (dubbed) audio.
+    public private(set) var audioTrackName: String? = nil
+    public private(set) var audioTrackId: String? = nil
+    public private(set) var audioTrackIsDefault: Bool = false
     
     init(format: InnerTube.StreamingData.Format, availableAt: Date) throws {
         guard let url = format.url.flatMap({ URL(string: $0) }),
@@ -73,6 +78,9 @@ public struct Stream: Sendable {
         self.averageBitrate = format.averageBitrate
         self.filesize = format.contentLength.flatMap { Int($0) }
         self.availableAt = availableAt
+        self.audioTrackName = format.audioTrack?.displayName
+        self.audioTrackId = format.audioTrack?.id
+        self.audioTrackIsDefault = format.audioTrack?.audioIsDefault ?? false
     }
     
     init(remoteStream: RemoteStream) throws {

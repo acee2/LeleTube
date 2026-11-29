@@ -264,7 +264,7 @@ public class YouTube {
                         }
                         
                         // filter out dubbed audio tracks
-                        streamManifest = Extraction.filterOutDubbedAudio(streamManifest: streamManifest)
+                        // LeleTube: keep dubbed audio tracks (language choice)
                         
                         let newStreams = streamManifest.compactMap { try? Stream(format: $0, availableAt: videoInfo.streamsAvailableAt) }
                         

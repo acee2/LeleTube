@@ -25,6 +25,21 @@ final class PlayerController: ObservableObject {
     @Published var watchScreens = 0
     @Published var isPlaying = false
 
+    // Audio languages (dubs) and subtitles
+    @Published private(set) var audioChoices: [AudioChoice] = []
+    @Published private(set) var currentAudioId: String?
+    @Published private(set) var captionTracks: [YTCaption] = []
+    @Published private(set) var selectedCaption: YTCaption?
+    @Published private(set) var captionParts: [VideoCaptionsResponse.CaptionPart] = []
+
+    // Queue
+    /// Videos that "next" plays (filled by the watch screen with the recommendations).
+    var upNext: [YTVideo] = []
+    private var history: [YTVideo] = []
+    private var hlsAudioGroup: AVMediaSelectionGroup?
+    private var hlsAudioOptions: [AVMediaSelectionOption] = []
+    private var userPickedAudio = false
+
     var title: String = ""
     var author: String = ""
     var artworkURL: URL?
@@ -56,6 +71,7 @@ final class PlayerController: ObservableObject {
         if #available(iOS 15.0, *) {
             player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         }
+        UIApplication.shared.beginReceivingRemoteControlEvents()
         let saved = UserDefaults.standard.float(forKey: Prefs.playbackSpeedKey)
         rate = saved > 0 ? saved : 1.0
         configureAudioSession()
@@ -92,36 +108,50 @@ final class PlayerController: ObservableObject {
         resolved = nil
         qualityCap = Prefs.defaultQuality == 0 ? nil : Prefs.defaultQuality
         fallbacks = []
+        directAudioOverride = nil
         loadArtwork()
 
-        // Both lookups run in parallel; we play as soon as the first usable stream shows up.
-        let streamsTask = Task { try await StreamService.shared.resolve(videoId: videoId) }
-        let hlsTask = Task { await StreamService.shared.hls(videoId: videoId) }
+        audioChoices = []
+        currentAudioId = nil
+        captionTracks = []
+        selectedCaption = nil
+        captionParts = []
+        hlsAudioGroup = nil
+        hlsAudioOptions = []
+        userPickedAudio = false
 
-        if let hls = await hlsTask.value, loadToken == token {
+        // 1) One small request for the HLS manifest → playback starts right away and buffers as you watch.
+        let fast = await StreamService.shared.fast(videoId: videoId)
+        guard loadToken == token else { return }
+        setCaptionTracks(fast.captions)
+
+        if let hls = fast.hls {
             play(hls: hls, seekTo: startAt)
-            fallbacks = [{ [weak self] in
-                guard let self else { throw StreamServiceError.noPlayableStream }
-                return try await self.directItem(streams: try await streamsTask.value)
+            fallbacks = [{
+                let r = try await StreamService.shared.resolve(videoId: videoId)
+                return try await PlayerController.shared.directItem(streams: r)
             }]
-            if let r = try? await streamsTask.value, loadToken == token { resolved = r }
             isLoading = false
+            // 2) In the background: full stream list (downloads, quality list, dubbed audio).
+            Task {
+                guard let r = try? await StreamService.shared.resolve(videoId: videoId), loadToken == token else { return }
+                resolved = r
+                await reconcileAudioLanguages()
+            }
             return
         }
 
         do {
-            let r = try await streamsTask.value
+            let r = try await StreamService.shared.resolve(videoId: videoId)
             guard loadToken == token else { return }
             resolved = r
             if let hls = r.liveHLS ?? r.autoHLS {
                 play(hls: hls, seekTo: startAt)
-                fallbacks = [{ [weak self] in
-                    guard let self else { throw StreamServiceError.noPlayableStream }
-                    return try await self.directItem(streams: r)
-                }]
+                fallbacks = [{ try await PlayerController.shared.directItem(streams: r) }]
             } else {
                 source = .direct
                 setItem(try await directItem(streams: r), seekTo: startAt)
+                rebuildDirectAudioChoices()
             }
         } catch {
             if loadToken == token { errorMessage = error.localizedDescription }
@@ -133,15 +163,24 @@ final class PlayerController: ObservableObject {
         source = .hls(hls)
         let item = AVPlayerItem(url: hls)
         item.preferredForwardBufferDuration = 0          // let AVFoundation buffer just ahead, start ASAP
+        item.startsOnFirstEligibleVariant = true          // start on a light variant, then climb
         applyCap(to: item)
         setItem(item, seekTo: seekTo)
     }
 
     /// Direct (non-HLS) item: progressive file when possible (plays while downloading),
     /// separate audio+video only as last resort.
-    private func directItem(streams r: ResolvedStreams) async throws -> AVPlayerItem {
+    private var directAudioOverride: URL?
+
+    fileprivate func directItem(streams r: ResolvedStreams) async throws -> AVPlayerItem {
         let cap = qualityCap ?? 1080
         let best = r.qualities.first(where: { $0.height <= cap }) ?? r.qualities.last
+        // A chosen dub needs separate audio: skip progressive (it only has the original audio).
+        if let override = directAudioOverride,
+           let q = r.qualities.first(where: { $0.height <= cap && $0.videoURL != nil }) ?? r.qualities.first(where: { $0.videoURL != nil }),
+           let v = q.videoURL {
+            return AVPlayerItem(asset: try await Self.makeComposition(videoURL: v, audioURL: override))
+        }
         if let url = best?.progressiveURL { return AVPlayerItem(url: url) }
         // On Auto, a progressive file starts instantly: prefer it over merging separate tracks.
         if qualityCap == nil, let url = r.qualities.first(where: { $0.progressiveURL != nil })?.progressiveURL {
@@ -207,7 +246,11 @@ final class PlayerController: ObservableObject {
     private func setItem(_ item: AVPlayerItem, seekTo: Double) {
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.onFinished?() }
+            Task { @MainActor in
+                guard let self else { return }
+                self.onFinished?()
+                if Prefs.autoplay { self.playNext() }
+            }
         }
         statusObs = item.observe(\.status, options: [.new]) { [weak self] it, _ in
             let status = it.status
@@ -227,6 +270,7 @@ final class PlayerController: ObservableObject {
         switch status {
         case .readyToPlay:
             refreshNowPlaying()
+            if case .hls = source { Task { await loadHLSAudioOptions(item) } }
         case .failed:
             // HLS refused (it happens): fall back to the direct stream.
             guard !fallbacks.isEmpty else {
@@ -280,6 +324,163 @@ final class PlayerController: ObservableObject {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
+    // MARK: Queue
+
+    var hasNext: Bool { !upNext.isEmpty }
+
+    func playNext() {
+        guard let next = upNext.first else { return }
+        if let cur = currentVideo { history.append(cur) }
+        start(next)
+    }
+
+    func playPrevious() {
+        let t = player.currentTime().seconds
+        if t.isFinite, t > 3 || history.isEmpty {
+            seek(toSeconds: 0)
+            return
+        }
+        guard let prev = history.popLast() else { return }
+        start(prev)
+    }
+
+    private func start(_ v: YTVideo) {
+        upNext = []
+        currentVideo = v
+        Task {
+            await load(videoId: v.videoId, title: v.title ?? "", author: v.channel?.name ?? "", artwork: v.bestThumbnail)
+            if upNext.isEmpty, let more = try? await v.fetchMoreInfosThrowing(youtubeModel: AppState.shared.model),
+               currentVideo?.videoId == v.videoId {
+                upNext = more.recommendedVideos.compactMap { $0 as? YTVideo }
+            }
+        }
+    }
+
+    // MARK: Audio languages
+
+    private func loadHLSAudioOptions(_ item: AVPlayerItem) async {
+        guard let group = try? await item.asset.loadMediaSelectionGroup(for: .audible), item === player.currentItem else { return }
+        hlsAudioGroup = group
+        hlsAudioOptions = group.options
+        if group.options.count > 1 {
+            audioChoices = group.options.enumerated().map { i, o in
+                AudioChoice(id: "hls:\(i)", name: o.displayName, languageCode: o.extendedLanguageTag ?? o.locale?.identifier)
+            }
+            let lang = AudioLanguage.preferred
+            if !userPickedAudio, let i = group.options.firstIndex(where: { AudioLanguage.matches($0.extendedLanguageTag ?? $0.locale?.identifier, lang) }) {
+                item.select(group.options[i], in: group)
+                currentAudioId = "hls:\(i)"
+            } else if let sel = item.currentMediaSelection.selectedMediaOption(in: group), let i = group.options.firstIndex(of: sel) {
+                currentAudioId = "hls:\(i)"
+            }
+        }
+        await reconcileAudioLanguages()
+    }
+
+    /// If the HLS stream has no track in the user's language but YouTube has a dub, switch to it.
+    private func reconcileAudioLanguages() async {
+        guard let r = resolved else { return }
+        let dubs = Dictionary(grouping: r.audio.filter { $0.languageCode != nil }, by: { $0.languageCode! })
+        guard dubs.count > 1 else { return }
+        if hlsAudioOptions.count > 1 { return }          // HLS already offers languages
+        rebuildDirectAudioChoices()
+        let lang = AudioLanguage.preferred
+        guard !userPickedAudio, currentAudioId == nil,
+              let match = r.audio.first(where: { AudioLanguage.matches($0.languageCode, lang) }), !match.isDefault else {
+            if currentAudioId == nil, let def = r.audio.first(where: { $0.isDefault }), let code = def.languageCode { currentAudioId = "dir:\(code)" }
+            return
+        }
+        await switchToDirect(audio: match)
+    }
+
+    private func rebuildDirectAudioChoices() {
+        guard let r = resolved else { return }
+        var seen = Set<String>()
+        let choices = r.audio.compactMap { a -> AudioChoice? in
+            guard let code = a.languageCode, seen.insert(code).inserted else { return nil }
+            return AudioChoice(id: "dir:\(code)", name: a.languageName ?? code, languageCode: code)
+        }
+        if choices.count > 1 { audioChoices = choices }
+    }
+
+    private func switchToDirect(audio: AudioOption) async {
+        guard let r = resolved else { return }
+        let time = player.currentTime().seconds
+        let wasPlaying = player.rate != 0 || Prefs.autoStart
+        directAudioOverride = audio.url
+        source = .direct
+        isLoading = true
+        do {
+            let item = try await directItem(streams: r)
+            firstItemForVideo = !wasPlaying
+            setItem(item, seekTo: time.isFinite ? time : 0)
+            if let code = audio.languageCode { currentAudioId = "dir:\(code)" }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+
+    func selectAudio(_ choice: AudioChoice) async {
+        userPickedAudio = true
+        if choice.id.hasPrefix("hls:"), let i = Int(choice.id.dropFirst(4)), let group = hlsAudioGroup, i < hlsAudioOptions.count {
+            player.currentItem?.select(hlsAudioOptions[i], in: group)
+            currentAudioId = choice.id
+            return
+        }
+        guard let r = resolved, let code = choice.languageCode,
+              let a = r.audio.first(where: { $0.languageCode == code }) else { return }
+        await switchToDirect(audio: a)
+        currentAudioId = choice.id
+    }
+
+    // MARK: Subtitles
+
+    private func setCaptionTracks(_ tracks: [YTCaption]) {
+        var list = tracks.filter { !$0.isTranslated }
+        let lang = Locale.current.language.languageCode?.identifier ?? "en"
+        // Auto-translated subtitles in the iPhone language, when no native track exists.
+        if !list.contains(where: { AudioLanguage.matches($0.languageCode, lang) }), let base = list.first(where: { !$0.isAutoGenerated }) ?? list.first,
+           var comps = URLComponents(url: base.url, resolvingAgainstBaseURL: false) {
+            comps.queryItems = (comps.queryItems ?? []).filter { $0.name != "tlang" } + [URLQueryItem(name: "tlang", value: lang)]
+            if let u = comps.url {
+                let name = (Locale.current.localizedString(forLanguageCode: lang) ?? lang).capitalized + " (" + String(localized: "auto-translated") + ")"
+                list.append(YTCaption(languageCode: lang, languageName: name, url: u, isTranslated: true))
+            }
+        }
+        captionTracks = list
+        let pref = UserDefaults.standard.string(forKey: Prefs.subtitlesKey) ?? ""
+        if !pref.isEmpty, let t = list.first(where: { AudioLanguage.matches($0.languageCode, pref) && !$0.isAutoGenerated }) ?? list.first(where: { AudioLanguage.matches($0.languageCode, pref) }) {
+            Task { await selectCaption(t, remember: false) }
+        }
+    }
+
+    func selectCaption(_ track: YTCaption?, remember: Bool = true) async {
+        selectedCaption = track
+        captionParts = []
+        if remember { UserDefaults.standard.set(track?.languageCode ?? "", forKey: Prefs.subtitlesKey) }
+        guard let track else { return }
+        if let r = try? await YTVideo.getCaptionsThrowing(youtubeModel: AppState.shared.model, captionType: track),
+           selectedCaption?.id == track.id {
+            captionParts = r.captionParts
+        }
+    }
+
+    func caption(at t: Double) -> String? {
+        guard !captionParts.isEmpty else { return nil }
+        // Parts are sorted by start time: binary search the last part that started before t.
+        var lo = 0, hi = captionParts.count - 1, found = -1
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            if captionParts[mid].startTime <= t { found = mid; lo = mid + 1 } else { hi = mid - 1 }
+        }
+        guard found >= 0 else { return nil }
+        let p = captionParts[found]
+        guard t <= p.startTime + max(p.duration, 0.8) else { return nil }
+        let text = TranscriptViewModel.clean(p.text)
+        return text.isEmpty ? nil : text
+    }
+
     // MARK: Lock screen / Control Center
 
     private func configureRemoteCommands() {
@@ -294,15 +495,17 @@ final class PlayerController: ObservableObject {
         center.togglePlayPauseCommand.addTarget { [weak self] _ in
             self?.togglePlay(); return .success
         }
-        center.skipForwardCommand.preferredIntervals = [10]
-        center.skipForwardCommand.addTarget { [weak self] _ in
-            guard let self else { return .commandFailed }
-            self.seek(toSeconds: self.player.currentTime().seconds + 10); return .success
+        // Lock screen shows ⏮ ⏯ ⏭ (previous / next video) instead of ±10 s.
+        center.skipForwardCommand.isEnabled = false
+        center.skipBackwardCommand.isEnabled = false
+        center.nextTrackCommand.isEnabled = true
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            guard let self, !self.upNext.isEmpty else { return .noSuchContent }
+            self.playNext(); return .success
         }
-        center.skipBackwardCommand.preferredIntervals = [10]
-        center.skipBackwardCommand.addTarget { [weak self] _ in
-            guard let self else { return .commandFailed }
-            self.seek(toSeconds: max(0, self.player.currentTime().seconds - 10)); return .success
+        center.previousTrackCommand.isEnabled = true
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            self?.playPrevious(); return .success
         }
         center.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let self, let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
@@ -342,4 +545,10 @@ final class PlayerController: ObservableObject {
         if let artwork { info[MPMediaItemPropertyArtwork] = artwork }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
+}
+
+struct AudioChoice: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let languageCode: String?
 }

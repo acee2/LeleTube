@@ -21,8 +21,34 @@ struct AudioOption: Identifiable, Hashable {
     let url: URL
     let bitrate: Int
     let fileExtension: String
+    /// e.g. "Italian", "English (original)". nil for single-language videos.
+    var languageName: String? = nil
+    /// e.g. "it", "en-US".
+    var languageCode: String? = nil
+    var isDefault: Bool = false
     var id: URL { url }
-    var label: String { "\(max(1, bitrate / 1000)) kbps · \(fileExtension)" }
+    var label: String {
+        let kbps = "\(max(1, bitrate / 1000)) kbps"
+        return [languageName, kbps, fileExtension].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// What the fast player lookup returns.
+struct FastPlayback {
+    var hls: URL?
+    var captions: [YTCaption] = []
+}
+
+enum AudioLanguage {
+    /// Preferred audio language: user setting, otherwise the iPhone's language.
+    static var preferred: String {
+        if let s = UserDefaults.standard.string(forKey: Prefs.audioLanguageKey), !s.isEmpty { return s }
+        return Locale.current.language.languageCode?.identifier ?? "en"
+    }
+    static func matches(_ code: String?, _ lang: String) -> Bool {
+        guard let code else { return false }
+        return code.lowercased().hasPrefix(lang.lowercased())
+    }
 }
 
 struct ResolvedStreams {
@@ -93,7 +119,10 @@ actor StreamService {
         let audio: [AudioOption] = streams
             .filter { $0.includesAudioTrack && !$0.includesVideoTrack && $0.fileExtension == .m4a }
             .sorted { ($0.bitrate ?? 0) > ($1.bitrate ?? 0) }
-            .map { AudioOption(url: $0.url, bitrate: $0.bitrate ?? 0, fileExtension: "m4a") }
+            .map { AudioOption(url: $0.url, bitrate: $0.bitrate ?? 0, fileExtension: "m4a",
+                               languageName: $0.audioTrackName,
+                               languageCode: $0.audioTrackId.map { String($0.split(separator: ".").first ?? "") },
+                               isDefault: $0.audioTrackIsDefault) }
 
         var byHeight: [Int: QualityOption] = [:]
 
@@ -104,7 +133,11 @@ actor StreamService {
         }
 
         // Adaptive H.264 video-only, paired with best m4a audio.
-        let bestAudio = audio.first?.url
+        // Dubbed videos: pick the track in the user's language, else the original/default one.
+        let lang = AudioLanguage.preferred
+        let bestAudio = (audio.first(where: { AudioLanguage.matches($0.languageCode, lang) })
+            ?? audio.first(where: { $0.isDefault })
+            ?? audio.first)?.url
         let videoOnly = streams
             .filter { $0.includesVideoTrack && !$0.includesAudioTrack && $0.fileExtension == .mp4 && $0.isNativelyPlayable }
             .sorted { ($0.bitrate ?? 0) > ($1.bitrate ?? 0) }
@@ -123,33 +156,92 @@ actor StreamService {
         return resolved
     }
 
-    private var hlsCache: [String: (Date, URL)] = [:]
-    private var hlsInFlight: [String: Task<URL?, Never>] = [:]
+    private var fastCache: [String: (Date, FastPlayback)] = [:]
+    private var fastInFlight: [String: Task<FastPlayback, Never>] = [:]
 
-    /// HLS manifest from YouTube's iOS client: starts in a moment and keeps buffering while you watch.
-    func hls(videoId: String) async -> URL? {
-        if let e = hlsCache[videoId], Date().timeIntervalSince(e.0) < 60 * 60 * 3 { return e.1 }
-        if let running = hlsInFlight[videoId] { return await running.value }
-        let task = Task<URL?, Never> {
-            let model = await MainActor.run { AppState.shared.model }
-            let infos = try? await YTVideo(videoId: videoId).fetchStreamingInfosThrowing(youtubeModel: model)
-            return infos?.streamingURL
+    /// Quickest way to start: ask YouTube's iOS app API for the HLS manifest (one small request),
+    /// racing the library lookup. HLS starts immediately and keeps buffering while you watch.
+    func fast(videoId: String) async -> FastPlayback {
+        if let e = fastCache[videoId], Date().timeIntervalSince(e.0) < 60 * 60 * 2 { return e.1 }
+        if let running = fastInFlight[videoId] { return await running.value }
+        let task = Task<FastPlayback, Never> {
+            await withTaskGroup(of: FastPlayback?.self) { group -> FastPlayback in
+                group.addTask { await Self.iosPlayer(videoId: videoId) }
+                group.addTask {
+                    let model = await MainActor.run { AppState.shared.model }
+                    guard let infos = try? await YTVideo(videoId: videoId).fetchStreamingInfosThrowing(youtubeModel: model) else { return nil }
+                    return FastPlayback(hls: infos.streamingURL, captions: infos.captions)
+                }
+                var merged = FastPlayback()
+                for await r in group {
+                    guard let r else { continue }
+                    if merged.captions.isEmpty { merged.captions = r.captions }
+                    if merged.hls == nil, let h = r.hls {
+                        merged.hls = h
+                        if !merged.captions.isEmpty { group.cancelAll(); break }
+                    }
+                }
+                return merged
+            }
         }
-        hlsInFlight[videoId] = task
-        let url = await task.value
-        hlsInFlight[videoId] = nil
-        if let url { hlsCache[videoId] = (Date(), url) }
-        return url
+        fastInFlight[videoId] = task
+        let r = await task.value
+        fastInFlight[videoId] = nil
+        if r.hls != nil { fastCache[videoId] = (Date(), r) }
+        return r
+    }
+
+    func hls(videoId: String) async -> URL? { await fast(videoId: videoId).hls }
+
+    private static func iosPlayer(videoId: String) async -> FastPlayback? {
+        let lang = Locale.current.language.languageCode?.identifier ?? "en"
+        let region = Locale.current.region?.identifier ?? "US"
+        let version = "20.10.4"
+        let body: [String: Any] = [
+            "context": ["client": [
+                "clientName": "IOS", "clientVersion": version,
+                "deviceMake": "Apple", "deviceModel": "iPhone16,2",
+                "osName": "iPhone", "osVersion": "18.3.2.22D82",
+                "hl": lang, "gl": region
+            ]],
+            "videoId": videoId, "contentCheckOk": true, "racyCheckOk": true
+        ]
+        var req = URLRequest(url: URL(string: "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false")!)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 8
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("com.google.ios.youtube/\(version) (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)", forHTTPHeaderField: "User-Agent")
+        req.setValue("5", forHTTPHeaderField: "X-YouTube-Client-Name")
+        req.setValue(version, forHTTPHeaderField: "X-YouTube-Client-Version")
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        let streaming = json["streamingData"] as? [String: Any]
+        let hls = (streaming?["hlsManifestUrl"] as? String).flatMap(URL.init(string:))
+        var caps: [YTCaption] = []
+        if let tracks = ((json["captions"] as? [String: Any])?["playerCaptionsTracklistRenderer"] as? [String: Any])?["captionTracks"] as? [[String: Any]] {
+            for t in tracks {
+                guard let base = t["baseUrl"] as? String, let url = URL(string: base),
+                      let code = t["languageCode"] as? String else { continue }
+                let nameObj = t["name"] as? [String: Any]
+                let name = (nameObj?["simpleText"] as? String)
+                    ?? ((nameObj?["runs"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined())
+                    ?? code
+                caps.append(YTCaption(languageCode: code, languageName: name, url: url, isTranslated: false,
+                                      isAutoGenerated: (t["kind"] as? String) == "asr"))
+            }
+        }
+        if hls == nil && caps.isEmpty { return nil }
+        return FastPlayback(hls: hls, captions: caps)
     }
 
     /// Fire-and-forget warm-up, called when the user taps a video.
     nonisolated static func prefetch(_ videoId: String) {
-        Task.detached(priority: .userInitiated) { _ = await shared.hls(videoId: videoId) }
-        Task.detached(priority: .utility) { _ = try? await shared.resolve(videoId: videoId) }
+        Task.detached(priority: .userInitiated) { _ = await shared.fast(videoId: videoId) }
     }
 
     func invalidate(videoId: String) {
         cache[videoId] = nil
-        hlsCache[videoId] = nil
+        fastCache[videoId] = nil
     }
 }

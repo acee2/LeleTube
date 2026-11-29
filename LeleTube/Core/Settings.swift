@@ -22,6 +22,8 @@ enum Prefs {
     static let backgroundPlayKey = "pref.backgroundPlay"
     static let playbackSpeedKey = "pref.playbackSpeed"
     static let autoStartKey = "pref.autoStart"
+    static let audioLanguageKey = "pref.audioLanguage"     // "" = iPhone language
+    static let subtitlesKey = "pref.subtitles"             // "" = off, otherwise language code
     static var autoStart: Bool { UserDefaults.standard.object(forKey: autoStartKey) as? Bool ?? true }
 
     static var defaultQuality: Int { UserDefaults.standard.integer(forKey: defaultQualityKey) }

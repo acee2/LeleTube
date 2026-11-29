@@ -112,3 +112,11 @@
 "Couldn't find your channel." = "Non trovo il tuo canale.";
 "YouTube Studio answered with an error (%lld)." = "YouTube Studio ha risposto con un errore (%lld).";
 "views" = "visualizzazioni";
+"Audio track" = "Traccia audio";
+"Subtitles" = "Sottotitoli";
+"Off" = "Disattivati";
+"auto-translated" = "tradotti automaticamente";
+"Audio language" = "Lingua audio";
+"iPhone language" = "Lingua dell'iPhone";
+"Language" = "Lingua";
+"Dubbed videos (for example the big creators who publish in many languages) play in this language when available." = "I video doppiati (ad esempio i grandi creator che pubblicano in più lingue) partono in questa lingua quando disponibile.";
