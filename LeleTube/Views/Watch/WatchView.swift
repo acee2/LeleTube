@@ -371,11 +371,11 @@ struct WatchView: View {
                 .glassCapsule(interactive: true)
 
                 Chip(title: "Download", icon: "arrow.down.circle.fill", highlighted: true) { showDownload = true }
+                Chip(title: "Transcript", icon: "text.quote") { showTranscript = true }
                 Chip(title: queue.contains(video) ? "In queue" : "Add to queue",
                      icon: queue.contains(video) ? "text.badge.checkmark" : "text.badge.plus") {
                     if queue.contains(video) { showQueue = true } else { queue.add(video) }
                 }
-                Chip(title: "Transcript", icon: "text.quote") { showTranscript = true }
                 ShareLink(item: URL(string: "https://youtu.be/\(video.videoId)")!) {
                     Label("Share", systemImage: "arrowshape.turn.up.right")
                         .padding(.horizontal, 15).padding(.vertical, 10)

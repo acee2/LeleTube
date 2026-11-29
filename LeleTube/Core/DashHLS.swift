@@ -69,7 +69,12 @@ final class DashHLSLoader: NSObject, AVAssetResourceLoaderDelegate {
         }
         let audioBW = manifest.audios.map(\.bandwidth).max() ?? 128_000
         let audioCodec = manifest.audios.first?.codecs ?? "mp4a.40.2"
-        for (i, v) in manifest.videos.enumerated() {
+        // AVPlayer starts with the FIRST variant listed: put a light one (≤480p) first so playback begins
+        // after a few hundred KB, then it climbs to the best quality the connection allows.
+        let startIndex = manifest.videos.firstIndex(where: { ($0.height ?? 0) <= 480 }) ?? max(0, manifest.videos.count - 1)
+        let order = [startIndex] + manifest.videos.indices.filter { $0 != startIndex }
+        for i in order {
+            let v = manifest.videos[i]
             var inf = "#EXT-X-STREAM-INF:BANDWIDTH=\(v.bandwidth + audioBW),CODECS=\"\(v.codecs),\(audioCodec)\""
             if let w = v.width, let h = v.height { inf += ",RESOLUTION=\(w)x\(h)" }
             if let f = v.fps { inf += ",FRAME-RATE=\(f)" }

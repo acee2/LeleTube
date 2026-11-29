@@ -506,9 +506,18 @@ final class PlayerController: ObservableObject {
         captionCues = []
         if remember { UserDefaults.standard.set(track?.languageCode ?? "", forKey: Prefs.subtitlesKey) }
         guard let track else { return }
-        if let cues = try? await CaptionLoader.load(track.url), selectedCaption?.id == track.id {
-            captionCues = cues
+        var cues = (try? await CaptionLoader.load(track.url)) ?? []
+        // Timed text blocked/empty: use the youtube.com transcript for the same language instead.
+        if cues.isEmpty, let id = currentVideoId, let r = try? await TranscriptService.fetch(videoId: id) {
+            let wanted = track.languageName.lowercased()
+            if let lang = r.languages.first(where: { $0.title.lowercased().hasPrefix(String(wanted.prefix(4))) }), !lang.selected,
+               let other = try? await TranscriptService.fetch(videoId: id, params: lang.params) {
+                cues = other.cues
+            } else {
+                cues = r.cues
+            }
         }
+        if selectedCaption?.id == track.id { captionCues = cues }
     }
 
     func caption(at t: Double) -> String? {

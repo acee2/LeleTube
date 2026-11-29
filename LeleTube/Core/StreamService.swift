@@ -198,11 +198,6 @@ actor StreamService {
         let task = Task<FastPlayback, Never> {
             await withTaskGroup(of: FastPlayback?.self) { group -> FastPlayback in
                 group.addTask { await Self.iosPlayer(videoId: videoId) }
-                group.addTask {
-                    let model = await MainActor.run { AppState.shared.model }
-                    guard let infos = try? await YTVideo(videoId: videoId).fetchStreamingInfosThrowing(youtubeModel: model) else { return nil }
-                    return FastPlayback(hls: infos.streamingURL, captions: infos.captions)
-                }
                 var merged = FastPlayback()
                 for await r in group {
                     guard let r else { continue }
@@ -269,6 +264,7 @@ actor StreamService {
     /// Fire-and-forget warm-up, called when the user taps a video.
     nonisolated static func prefetch(_ videoId: String) {
         Task.detached(priority: .userInitiated) { _ = await shared.fast(videoId: videoId) }
+        Task.detached(priority: .userInitiated) { _ = try? await shared.resolve(videoId: videoId) }
     }
 
     func invalidate(videoId: String) {
