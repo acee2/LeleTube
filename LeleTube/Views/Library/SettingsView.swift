@@ -5,6 +5,7 @@ struct SettingsView: View {
     @AppStorage(Prefs.downloadDestinationKey) private var destination = DownloadDestination.ask.rawValue
     @AppStorage(Prefs.autoplayKey) private var autoplay = true
     @AppStorage(Prefs.backgroundPlayKey) private var backgroundPlay = true
+    @AppStorage(Prefs.autoStartKey) private var autoStart = true
 
     var body: some View {
         Form {
@@ -16,6 +17,7 @@ struct SettingsView: View {
                     Text("480p").tag(480)
                     Text("360p").tag(360)
                 }
+                Toggle("Start videos automatically", isOn: $autoStart)
                 Toggle("Autoplay next video", isOn: $autoplay)
                 Toggle("Background play", isOn: $backgroundPlay)
             }
@@ -33,6 +35,8 @@ struct SettingsView: View {
                 Text("LeleTube is an unofficial client and is not affiliated with YouTube or Google.")
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(LeleBackground())
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
     }

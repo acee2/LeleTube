@@ -89,8 +89,8 @@ struct SearchView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 12).padding(.vertical, 9)
-                .background(Color.white.opacity(0.1), in: Capsule())
+                .padding(.horizontal, 14).padding(.vertical, 11)
+                .glassCapsule(interactive: true)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -111,16 +111,19 @@ struct SearchView: View {
                             }
                         }
                         .foregroundStyle(.primary)
+                        .listRowBackground(Color.clear)
                     }
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        if vm.loading { LoadingView() }
                         if let e = vm.error { ErrorView(message: e) { Task { await vm.search() } } }
+                        if vm.loading { SkeletonFeed(count: 2) }
                         ForEach(Array(vm.results.enumerated()), id: \.offset) { i, r in
                             ResultLink(result: r)
+                                .transition(.opacity.combined(with: .offset(y: 10)))
                                 .task { await vm.loadMore(index: i) }
                         }
                     }
@@ -128,6 +131,7 @@ struct SearchView: View {
                 .scrollDismissesKeyboard(.immediately)
             }
         }
+        .background(LeleBackground())
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if !vm.submitted { focused = true; vm.queryChanged() }

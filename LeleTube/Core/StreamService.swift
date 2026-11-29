@@ -28,6 +28,8 @@ struct ResolvedStreams {
     let qualities: [QualityOption]      // sorted high → low, max 1080p, natively playable (H.264)
     let audio: [AudioOption]            // m4a, best first
     let liveHLS: URL?
+    /// HLS manifest for regular videos (when YouTube provides one): starts fastest, adapts up to 1080p.
+    var autoHLS: URL? = nil
 }
 
 enum StreamServiceError: LocalizedError {
@@ -42,10 +44,22 @@ actor StreamService {
 
     private var cache: [String: (Date, ResolvedStreams)] = [:]
 
+    private var inFlight: [String: Task<ResolvedStreams, Error>] = [:]
+
     func resolve(videoId: String, forceRefresh: Bool = false) async throws -> ResolvedStreams {
         if !forceRefresh, let entry = cache[videoId], Date().timeIntervalSince(entry.0) < 60 * 60 * 3 {
             return entry.1
         }
+        if !forceRefresh, let running = inFlight[videoId] {
+            return try await running.value
+        }
+        let task = Task { try await self.fetch(videoId: videoId) }
+        inFlight[videoId] = task
+        defer { inFlight[videoId] = nil }
+        return try await task.value
+    }
+
+    private func fetch(videoId: String) async throws -> ResolvedStreams {
         let yt = YouTube(videoID: videoId, methods: [.local, .remote])
 
         var streams: [StreamKit.Stream] = []
@@ -66,10 +80,6 @@ actor StreamService {
             }
             throw streamError ?? StreamServiceError.noPlayableStream
         }
-        if let first = streams.first {
-            try? await first.waitUntilAvailable()
-        }
-
         let audio: [AudioOption] = streams
             .filter { $0.includesAudioTrack && !$0.includesVideoTrack && $0.fileExtension == .m4a }
             .sorted { ($0.bitrate ?? 0) > ($1.bitrate ?? 0) }
@@ -98,9 +108,14 @@ actor StreamService {
 
         let qualities = byHeight.values.sorted { $0.height > $1.height }
         guard !qualities.isEmpty || hls != nil else { throw StreamServiceError.noPlayableStream }
-        let resolved = ResolvedStreams(qualities: qualities, audio: audio, liveHLS: qualities.isEmpty ? hls : nil)
+        let resolved = ResolvedStreams(qualities: qualities, audio: audio, liveHLS: qualities.isEmpty ? hls : nil, autoHLS: hls)
         cache[videoId] = (Date(), resolved)
         return resolved
+    }
+
+    /// Fire-and-forget warm-up, called when the user taps a video.
+    nonisolated static func prefetch(_ videoId: String) {
+        Task.detached(priority: .userInitiated) { _ = try? await shared.resolve(videoId: videoId) }
     }
 
     func invalidate(videoId: String) {

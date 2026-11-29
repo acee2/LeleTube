@@ -1,0 +1,507 @@
+import SwiftUI
+import AVKit
+import AVFoundation
+
+// MARK: - Video surface (AVPlayerLayer + manual PiP)
+
+final class PiPBridge: ObservableObject {
+    weak var controller: AVPictureInPictureController?
+    @Published var isActive = false
+
+    func toggle() {
+        guard let c = controller else { return }
+        if c.isPictureInPictureActive { c.stopPictureInPicture() } else { c.startPictureInPicture() }
+    }
+}
+
+struct PlayerSurface: UIViewRepresentable {
+    let player: AVPlayer
+    var gravity: AVLayerVideoGravity = .resizeAspect
+    var pip: PiPBridge?
+
+    final class SurfaceView: UIView, AVPictureInPictureControllerDelegate {
+        override static var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+        var pipController: AVPictureInPictureController?
+        weak var bridge: PiPBridge?
+        var detachedForBackground = false
+        var keptPlayer: AVPlayer?
+        private var observers: [NSObjectProtocol] = []
+
+        func setup(player: AVPlayer, bridge: PiPBridge?) {
+            keptPlayer = player
+            playerLayer.player = player
+            backgroundColor = .black
+            if let bridge, AVPictureInPictureController.isPictureInPictureSupported(),
+               let pc = AVPictureInPictureController(playerLayer: playerLayer) {
+                pc.canStartPictureInPictureAutomaticallyFromInline = false   // never pops up by itself
+                pc.delegate = self
+                pipController = pc
+                bridge.controller = pc
+                self.bridge = bridge
+            }
+            let nc = NotificationCenter.default
+            // iOS pauses players whose layer is on screen when the app goes to background:
+            // detach the layer so audio keeps going.
+            observers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, !(self.pipController?.isPictureInPictureActive ?? false), Prefs.backgroundPlay else { return }
+                    let wasPlaying = (self.keptPlayer?.rate ?? 0) != 0
+                    self.detachedForBackground = true
+                    self.playerLayer.player = nil
+                    if wasPlaying {
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                        self.keptPlayer?.play()
+                    }
+                }
+            })
+            observers.append(nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.detachedForBackground else { return }
+                    self.detachedForBackground = false
+                    self.playerLayer.player = self.keptPlayer
+                }
+            })
+        }
+
+        func teardown() {
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+        }
+
+        func pictureInPictureControllerWillStartPictureInPicture(_ c: AVPictureInPictureController) {
+            Task { @MainActor in self.bridge?.isActive = true }
+        }
+        func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) {
+            Task { @MainActor in self.bridge?.isActive = false }
+        }
+    }
+
+    func makeUIView(context: Context) -> SurfaceView {
+        let v = SurfaceView()
+        v.playerLayer.videoGravity = gravity
+        v.setup(player: player, bridge: pip)
+        return v
+    }
+
+    func updateUIView(_ v: SurfaceView, context: Context) {
+        if v.keptPlayer !== player {
+            v.keptPlayer = player
+            if !v.detachedForBackground { v.playerLayer.player = player }
+        }
+        if v.playerLayer.videoGravity != gravity {
+            v.playerLayer.videoGravity = gravity
+        }
+    }
+
+    static func dismantleUIView(_ v: SurfaceView, coordinator: ()) {
+        v.teardown()
+    }
+}
+
+/// AirPlay button.
+struct AirPlayButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let v = AVRoutePickerView()
+        v.tintColor = .white
+        v.activeTintColor = .white
+        v.prioritizesVideoDevices = true
+        return v
+    }
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+// MARK: - Playback state
+
+@MainActor
+final class PlaybackClock: ObservableObject {
+    @Published var current: Double = 0
+    @Published var duration: Double = 0
+    @Published var buffered: Double = 0
+    @Published var isPlaying = false
+    @Published var isBuffering = false
+
+    private weak var player: AVPlayer?
+    private var timeToken: Any?
+    private var statusObs: NSKeyValueObservation?
+
+    func attach(_ player: AVPlayer) {
+        guard self.player !== player else { return }
+        detach()
+        self.player = player
+        timeToken = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] t in
+            Task { @MainActor in self?.tick(t) }
+        }
+        statusObs = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] p, _ in
+            let status = p.timeControlStatus
+            Task { @MainActor in
+                self?.isPlaying = status != .paused
+                self?.isBuffering = status == .waitingToPlayAtSpecifiedRate
+            }
+        }
+    }
+
+    func detach() {
+        if let timeToken, let player { player.removeTimeObserver(timeToken) }
+        timeToken = nil
+        statusObs = nil
+    }
+
+    private func tick(_ t: CMTime) {
+        guard let item = player?.currentItem else { return }
+        current = t.seconds.isFinite ? t.seconds : 0
+        let d = item.duration.seconds
+        duration = d.isFinite ? d : 0
+        if let r = item.loadedTimeRanges.last?.timeRangeValue {
+            let end = (r.start + r.duration).seconds
+            buffered = end.isFinite ? end : 0
+        }
+    }
+}
+
+// MARK: - Clean player
+
+struct SeekFlash: Equatable {
+    let forward: Bool
+    let id: Int
+}
+
+struct CleanPlayerView: View {
+    let player: AVPlayer
+    /// When set, the quality menu and shared playback speed go through the shared controller.
+    var controller: PlayerController?
+    var isFullscreen = false
+    var onToggleFullscreen: (() -> Void)?
+
+    @StateObject private var clock = PlaybackClock()
+    @StateObject private var pip = PiPBridge()
+    @State private var showControls = true
+    @State private var hideTask: Task<Void, Never>?
+    @State private var scrubbing: Double?
+    @State private var seekFlash: SeekFlash?
+    @State private var fill = false
+    @State private var localRate: Float = 1
+
+    var body: some View {
+        ZStack {
+            Color.black
+            PlayerSurface(player: player, gravity: fill ? .resizeAspectFill : .resizeAspect, pip: pip)
+
+            // Gesture layer: single tap toggles controls, double tap seeks.
+            HStack(spacing: 0) {
+                tapZone(forward: false)
+                tapZone(forward: true)
+            }
+
+            if let f = seekFlash {
+                SeekBubble(forward: f.forward)
+                    .frame(maxWidth: .infinity, alignment: f.forward ? .trailing : .leading)
+                    .padding(.horizontal, 40)
+                    .id(f.id)
+                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                    .allowsHitTesting(false)
+            }
+
+            if clock.isBuffering || (controller?.isLoading ?? false) {
+                ProgressView().tint(.white).controlSize(.large)
+                    .allowsHitTesting(false)
+            }
+
+            if showControls {
+                controls
+                    .transition(.opacity)
+            }
+        }
+        .clipped()
+        .onAppear {
+            clock.attach(player)
+            scheduleHide()
+        }
+        .onChange(of: clock.isPlaying) { playing in
+            if playing { scheduleHide() } else { withAnimation(.lele) { showControls = true } }
+        }
+    }
+
+    // MARK: Controls
+
+    private var controls: some View {
+        ZStack {
+            LinearGradient(colors: [.black.opacity(0.55), .clear, .clear, .black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
+                .allowsHitTesting(false)
+
+            VStack {
+                topBar
+                Spacer()
+                bottomBar
+            }
+            .padding(.horizontal, isFullscreen ? 28 : 12)
+            .padding(.vertical, isFullscreen ? 18 : 10)
+
+            HStack(spacing: isFullscreen ? 64 : 40) {
+                roundButton("gobackward.10", size: 46) { seek(by: -10) }
+                roundButton(clock.isPlaying ? "pause.fill" : "play.fill", size: 64) { togglePlay() }
+                roundButton("goforward.10", size: 46) { seek(by: 10) }
+            }
+        }
+        .foregroundStyle(.white)
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 8) {
+            Spacer()
+            if let controller {
+                Menu {
+                    if controller.resolved?.autoHLS != nil {
+                        Button {
+                            Task { await controller.selectAuto() }
+                        } label: {
+                            if controller.currentQuality == nil { Label("Auto", systemImage: "checkmark") } else { Text("Auto") }
+                        }
+                    }
+                    ForEach(controller.resolved?.qualities ?? []) { q in
+                        Button {
+                            Task { await controller.select(quality: q) }
+                        } label: {
+                            if controller.currentQuality?.id == q.id { Label(q.label, systemImage: "checkmark") } else { Text(q.label) }
+                        }
+                    }
+                } label: {
+                    pill(controller.currentQuality?.label ?? "Auto", icon: "sparkles.tv")
+                }
+            }
+            Menu {
+                ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0], id: \.self) { (r: Double) in
+                    Button {
+                        setRate(Float(r))
+                    } label: {
+                        if Float(r) == currentRate { Label(String(format: "%gx", r), systemImage: "checkmark") } else { Text(String(format: "%gx", r)) }
+                    }
+                }
+            } label: {
+                pill(String(format: "%gx", currentRate), icon: "gauge.with.dots.needle.67percent")
+            }
+            if pip.controller != nil {
+                smallButton(pip.isActive ? "pip.exit" : "pip.enter") { pip.toggle() }
+            }
+            AirPlayButton()
+                .frame(width: 34, height: 34)
+                .glassCircle()
+        }
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 4) {
+                Text(Self.format(scrubbing ?? clock.current))
+                Text("/").opacity(0.6)
+                Text(Self.format(clock.duration)).opacity(0.75)
+                Spacer()
+                if isFullscreen {
+                    smallButton(fill ? "rectangle.compress.vertical" : "rectangle.expand.vertical") {
+                        withAnimation(.lele) { fill.toggle() }
+                    }
+                }
+                if let onToggleFullscreen {
+                    smallButton(isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
+                        onToggleFullscreen()
+                    }
+                }
+            }
+            .font(.caption.weight(.semibold).monospacedDigit())
+            Scrubber(value: scrubbing ?? clock.current,
+                     buffered: clock.buffered,
+                     duration: max(clock.duration, 0.1),
+                     onChanged: { v in scrubbing = v; keepControls() },
+                     onEnded: { v in
+                        player.seek(to: CMTime(seconds: v, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                        clock.current = v
+                        scrubbing = nil
+                        scheduleHide()
+                     })
+        }
+    }
+
+    // MARK: Pieces
+
+    private func tapZone(forward: Bool) -> some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) {
+                seek(by: forward ? 10 : -10)
+                let next = SeekFlash(forward: forward, id: (seekFlash?.id ?? 0) + 1)
+                withAnimation(.leleSnappy) { seekFlash = next }
+                Task {
+                    try? await Task.sleep(nanoseconds: 700_000_000)
+                    if seekFlash == next { withAnimation(.lele) { seekFlash = nil } }
+                }
+            }
+            .onTapGesture {
+                withAnimation(.lele) { showControls.toggle() }
+                if showControls { scheduleHide() }
+            }
+    }
+
+    private func roundButton(_ icon: String, size: CGFloat, action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.tap()
+            action()
+            keepControls()
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: size * 0.4, weight: .bold))
+                .frame(width: size, height: size)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.pressable)
+        .glassCircle()
+    }
+
+    private func smallButton(_ icon: String, action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.tap()
+            action()
+            keepControls()
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .frame(width: 34, height: 34)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.pressable)
+        .glassCircle()
+    }
+
+    private func pill(_ text: String, icon: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+            Text(text)
+        }
+        .font(.caption.weight(.bold))
+        .padding(.horizontal, 11)
+        .frame(height: 34)
+        .glassCapsule(interactive: true)
+    }
+
+    // MARK: Actions
+
+    private var currentRate: Float { controller?.rate ?? localRate }
+
+    private func setRate(_ r: Float) {
+        if let controller {
+            controller.setRate(r)
+        } else {
+            localRate = r
+            if player.rate != 0 { player.rate = r }
+        }
+        keepControls()
+    }
+
+    private func togglePlay() {
+        if clock.isPlaying {
+            player.pause()
+        } else {
+            if clock.duration > 0, clock.current >= clock.duration - 0.5 { player.seek(to: .zero) }
+            player.playImmediately(atRate: currentRate)
+        }
+    }
+
+    private func seek(by delta: Double) {
+        var target = max(0, clock.current + delta)
+        if clock.duration > 0 { target = min(target, clock.duration - 0.5) }
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+        clock.current = target
+    }
+
+    private func keepControls() {
+        hideTask?.cancel()
+        if !showControls { withAnimation(.lele) { showControls = true } }
+        scheduleHide()
+    }
+
+    private func scheduleHide() {
+        hideTask?.cancel()
+        hideTask = Task {
+            try? await Task.sleep(nanoseconds: 3_200_000_000)
+            guard !Task.isCancelled, clock.isPlaying, scrubbing == nil else { return }
+            withAnimation(.lele) { showControls = false }
+        }
+    }
+
+    static func format(_ s: Double) -> String {
+        guard s.isFinite, s > 0 else { return "0:00" }
+        let t = Int(s)
+        let h = t / 3600, m = (t % 3600) / 60, sec = t % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%d:%02d", m, sec)
+    }
+}
+
+struct SeekBubble: View {
+    let forward: Bool
+    var body: some View {
+        VStack(spacing: 4) {
+            Image(systemName: forward ? "goforward.10" : "gobackward.10")
+                .font(.system(size: 26, weight: .bold))
+            Text(forward ? "+10s" : "-10s").font(.caption.weight(.bold))
+        }
+        .foregroundStyle(.white)
+        .frame(width: 86, height: 86)
+        .glassCircle(interactive: false)
+    }
+}
+
+/// Thin scrubber that grows while dragging.
+struct Scrubber: View {
+    let value: Double
+    let buffered: Double
+    let duration: Double
+    let onChanged: (Double) -> Void
+    let onEnded: (Double) -> Void
+    @State private var dragging = false
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(geo.size.width, 1)
+            let p = CGFloat(min(max(value / duration, 0), 1))
+            let b = CGFloat(min(max(buffered / duration, 0), 1))
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.22))
+                Capsule().fill(.white.opacity(0.35)).frame(width: w * b)
+                Capsule().fill(Color.white).frame(width: w * p)
+            }
+            .frame(height: dragging ? 7 : 4)
+            .overlay(alignment: .leading) {
+                Circle()
+                    .fill(.white)
+                    .frame(width: dragging ? 18 : 12, height: dragging ? 18 : 12)
+                    .shadow(color: .black.opacity(0.4), radius: 4)
+                    .offset(x: w * p - (dragging ? 9 : 6))
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { g in
+                        if !dragging { dragging = true }
+                        onChanged(Double(min(max(g.location.x / w, 0), 1)) * duration)
+                    }
+                    .onEnded { g in
+                        dragging = false
+                        onEnded(Double(min(max(g.location.x / w, 0), 1)) * duration)
+                    }
+            )
+        }
+        .frame(height: 22)
+        .animation(.leleSnappy, value: dragging)
+    }
+}
+
+// MARK: - Orientation helper
+
+enum Orientation {
+    @MainActor
+    static func set(_ mask: UIInterfaceOrientationMask) {
+        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+        scene.windows.first?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+    }
+}

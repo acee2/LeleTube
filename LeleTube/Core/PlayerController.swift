@@ -29,6 +29,7 @@ final class PlayerController: ObservableObject {
     var artworkURL: URL?
 
     private var endObserver: NSObjectProtocol?
+    private var firstItemForVideo = true
     var onFinished: (() -> Void)?
 
     private init() {
@@ -58,6 +59,7 @@ final class PlayerController: ObservableObject {
         self.artworkURL = artwork
         errorMessage = nil
         isLoading = true
+        firstItemForVideo = true
         player.replaceCurrentItem(with: nil)
         resolved = nil
         currentQuality = nil
@@ -68,6 +70,10 @@ final class PlayerController: ObservableObject {
             resolved = r
             if let hls = r.liveHLS {
                 setItem(AVPlayerItem(url: hls), seekTo: 0)
+            } else if Prefs.defaultQuality == 0, let hls = r.autoHLS {
+                // Fastest start: native adaptive HLS.
+                currentQuality = nil
+                setItem(AVPlayerItem(url: hls), seekTo: startAt)
             } else {
                 let preferred = Prefs.defaultQuality
                 let q = r.qualities.first(where: { preferred == 0 || $0.height <= preferred }) ?? r.qualities.last!
@@ -97,6 +103,13 @@ final class PlayerController: ObservableObject {
             errorMessage = error.localizedDescription
         }
         isLoading = false
+    }
+
+    func selectAuto() async {
+        guard let hls = resolved?.autoHLS else { return }
+        let time = player.currentTime().seconds
+        currentQuality = nil
+        setItem(AVPlayerItem(url: hls), seekTo: time.isFinite ? time : 0)
     }
 
     private func apply(quality: QualityOption, seekTo: Double) async throws {
@@ -143,7 +156,8 @@ final class PlayerController: ObservableObject {
         if seekTo > 1 {
             player.seek(to: CMTime(seconds: seekTo, preferredTimescale: 600))
         }
-        player.playImmediately(atRate: rate)
+        if Prefs.autoStart || !firstItemForVideo { player.playImmediately(atRate: rate) }
+        firstItemForVideo = false
         updateNowPlaying()
     }
 

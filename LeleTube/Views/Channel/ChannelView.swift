@@ -115,6 +115,7 @@ struct ChannelView: View {
     let name: String?
     @StateObject private var vm: ChannelViewModel
     @EnvironmentObject var app: AppState
+    @Namespace private var tabNS
 
     init(channelId: String, name: String?) {
         self.channelId = channelId
@@ -127,10 +128,10 @@ struct ChannelView: View {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                 if let banner = vm.response?.bannerThumbnails.best {
                     Thumb(url: banner)
-                        .frame(height: 90)
+                        .frame(height: 96)
                         .frame(maxWidth: .infinity)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .padding(.horizontal, 12)
+                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .padding(.horizontal, 14)
                 }
                 header
                 Section {
@@ -142,7 +143,7 @@ struct ChannelView: View {
                                     NavigationLink(value: Route.video(v)) {
                                         ShortTile(video: v)
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.pressable)
                                     .task { await vm.loadMore(index: i) }
                                 }
                             }
@@ -163,6 +164,7 @@ struct ChannelView: View {
                 }
             }
         }
+        .background(ZStack { LeleBackground(); AmbientGlow(url: vm.response?.bannerThumbnails.best ?? vm.response?.avatarThumbnails.best) })
         .navigationTitle(vm.response?.name ?? name ?? "")
         .navigationBarTitleDisplayMode(.inline)
         .task { await vm.load() }
@@ -190,43 +192,40 @@ struct ChannelView: View {
                 Text(d).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
             }
             if app.isLoggedIn {
-                Button {
+                SubscribeButton(subscribed: vm.subscribed == true) {
                     Task { await vm.toggleSubscribe() }
-                } label: {
-                    Text(vm.subscribed == true ? "Subscribed" : "Subscribe")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 9)
-                        .background(vm.subscribed == true ? Color.white.opacity(0.12) : Color.white, in: Capsule())
-                        .foregroundStyle(vm.subscribed == true ? Color.white : Color.black)
                 }
             }
         }
-        .padding(12)
+        .padding(16)
     }
 
     private var tabBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 22) {
+            HStack(spacing: 6) {
                 ForEach(ChannelTab.allCases) { t in
                     Button {
+                        Haptics.tap()
                         Task { await vm.select(tab: t) }
                     } label: {
-                        VStack(spacing: 6) {
-                            Text(t.title)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(vm.tab == t ? .primary : .secondary)
-                            Rectangle()
-                                .fill(vm.tab == t ? Color.primary : .clear)
-                                .frame(height: 2)
-                        }
+                        Text(t.title)
+                            .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                            .padding(.horizontal, 16).padding(.vertical, 9)
+                            .foregroundStyle(vm.tab == t ? Color.black : Color.white)
+                            .background {
+                                if vm.tab == t { Capsule().fill(Color.white).matchedGeometryEffect(id: "ctab", in: tabNS) }
+                            }
+                            .contentShape(Capsule())
                     }
+                    .buttonStyle(.pressable)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
+            .padding(5)
+            .glassCapsule()
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .animation(.lele, value: vm.tab)
         }
-        .background(Color(uiColor: .systemBackground))
     }
 }
 

@@ -67,6 +67,8 @@ struct DownloadsView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(LeleBackground())
         .navigationTitle("Downloads")
         .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(item: $playing) { item in
@@ -84,11 +86,9 @@ struct LocalPlayer: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             Color.black.ignoresSafeArea()
-            PlayerView(player: player).ignoresSafeArea()
-            Button { dismiss() } label: {
-                Image(systemName: "xmark.circle.fill").font(.title).foregroundStyle(.white.opacity(0.8))
-            }
-            .padding()
+            CleanPlayerView(player: player, isFullscreen: true).ignoresSafeArea()
+            GlassIconButton(systemName: "xmark") { dismiss() }
+                .padding()
         }
         .onAppear {
             player.replaceCurrentItem(with: AVPlayerItem(url: url))

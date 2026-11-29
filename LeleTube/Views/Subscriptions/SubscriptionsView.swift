@@ -67,23 +67,27 @@ struct SubscriptionsView: View {
                                                         .frame(width: 64)
                                                 }
                                             }
-                                            .buttonStyle(.plain)
+                                            .buttonStyle(.pressable)
                                         }
                                     }
-                                    .padding(12)
+                                    .padding(14)
                                 }
-                                Divider()
+                                .glassCard(radius: 26)
+                                .padding(.horizontal, 14)
+                                .padding(.bottom, 14)
                             }
-                            if vm.loading && vm.videos.isEmpty { LoadingView() }
+                            if vm.loading && vm.videos.isEmpty { SkeletonFeed() }
                             if let e = vm.error, vm.videos.isEmpty { ErrorView(message: e) { Task { await vm.load(force: true) } } }
                             ForEach(Array(vm.videos.enumerated()), id: \.offset) { i, v in
                                 NavigationLink(value: Route.video(v)) { VideoCard(video: v) }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.pressable)
+                                    .simultaneousGesture(TapGesture().onEnded { StreamService.prefetch(v.videoId) })
                                     .task { await vm.loadMore(index: i) }
                             }
                         }
                     }
                     .refreshable { await vm.load(force: true) }
+                    .background(LeleBackground())
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
@@ -107,11 +111,23 @@ struct SignInPrompt: View {
             Text(text)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
-            Button("Sign in") { showLogin = true }
-                .buttonStyle(.borderedProminent)
+            Button {
+                Haptics.tap()
+                showLogin = true
+            } label: {
+                Text("Sign in")
+                    .font(.headline)
+                    .padding(.horizontal, 28).padding(.vertical, 12)
+                    .foregroundStyle(.black)
+                    .background(Color.white, in: Capsule())
+            }
+            .buttonStyle(.pressable)
         }
-        .padding(32)
+        .padding(28)
+        .glassCard(radius: 28)
+        .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(LeleBackground())
         .sheet(isPresented: $showLogin) { LoginView() }
     }
 }

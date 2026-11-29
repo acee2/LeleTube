@@ -29,87 +29,75 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    if app.isLoggedIn {
-                        HStack(spacing: 14) {
-                            Avatar(url: app.accountAvatar, size: 64)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(app.accountName ?? String(localized: "Signed in")).font(.title3.weight(.bold))
-                                if let h = app.accountHandle { Text(h).font(.caption).foregroundStyle(.secondary) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    profileCard
+                    VStack(spacing: 0) {
+                        NavigationLink { DownloadsView() } label: {
+                            LibraryRow(icon: "arrow.down.circle.fill", title: "Downloads",
+                                       trailing: downloads.items.isEmpty ? nil : "\(downloads.items.count)",
+                                       busy: !downloads.active.isEmpty)
+                        }
+                        if app.isLoggedIn {
+                            Divider().padding(.leading, 56)
+                            NavigationLink { HistoryView() } label: { LibraryRow(icon: "clock.arrow.circlepath", title: "History") }
+                            Divider().padding(.leading, 56)
+                            NavigationLink(value: Route.playlist(id: "VLWL", title: String(localized: "Watch later"))) {
+                                LibraryRow(icon: "clock.fill", title: "Watch later")
+                            }
+                            Divider().padding(.leading, 56)
+                            NavigationLink(value: Route.playlist(id: "VLLL", title: String(localized: "Liked videos"))) {
+                                LibraryRow(icon: "hand.thumbsup.fill", title: "Liked videos")
                             }
                         }
-                        .padding(.vertical, 4)
-                    } else {
-                        Button {
-                            showLogin = true
-                        } label: {
-                            HStack(spacing: 14) {
-                                Image(systemName: "person.crop.circle.fill").font(.system(size: 52)).foregroundStyle(.secondary)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text("Sign in").font(.title3.weight(.bold))
-                                    Text("Subscriptions, history, likes and playlists").font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .foregroundStyle(.primary)
                     }
-                }
+                    .buttonStyle(.pressable)
+                    .glassCard()
 
-                Section {
-                    NavigationLink {
-                        DownloadsView()
-                    } label: {
-                        Label {
-                            HStack {
-                                Text("Downloads")
-                                Spacer()
-                                if !downloads.active.isEmpty {
-                                    ProgressView().controlSize(.small)
-                                }
-                                Text("\(downloads.items.count)").foregroundStyle(.secondary)
-                            }
-                        } icon: { Image(systemName: "arrow.down.circle.fill") }
-                    }
-                    if app.isLoggedIn {
-                        NavigationLink { HistoryView() } label: { Label("History", systemImage: "clock.arrow.circlepath") }
-                        NavigationLink(value: Route.playlist(id: "VLWL", title: String(localized: "Watch later"))) {
-                            Label("Watch later", systemImage: "clock")
-                        }
-                        NavigationLink(value: Route.playlist(id: "VLLL", title: String(localized: "Liked videos"))) {
-                            Label("Liked videos", systemImage: "hand.thumbsup")
-                        }
-                    }
-                }
-
-                if app.isLoggedIn && !vm.playlists.isEmpty {
-                    Section("Playlists") {
-                        ForEach(vm.playlists, id: \.playlistId) { p in
-                            NavigationLink(value: Route.playlist(id: p.playlistId, title: p.title)) {
-                                HStack(spacing: 12) {
-                                    Thumb(url: p.thumbnails.best)
-                                        .frame(width: 90, height: 50)
-                                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                                    VStack(alignment: .leading) {
-                                        Text(p.title ?? "").lineLimit(1)
-                                        Text(p.videoCount ?? "").font(.caption).foregroundStyle(.secondary)
+                    if app.isLoggedIn && !vm.playlists.isEmpty {
+                        Text("Playlists")
+                            .font(.system(.title3, design: .rounded).weight(.bold))
+                            .padding(.horizontal, 4)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 12) {
+                                ForEach(vm.playlists, id: \.playlistId) { p in
+                                    NavigationLink(value: Route.playlist(id: p.playlistId, title: p.title)) {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            Thumb(url: p.thumbnails.best)
+                                                .frame(width: 168, height: 94)
+                                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                            Text(p.title ?? "").font(.footnote.weight(.semibold)).lineLimit(1)
+                                            Text(p.videoCount ?? "").font(.caption2).foregroundStyle(.secondary)
+                                        }
+                                        .frame(width: 168, alignment: .leading)
                                     }
+                                    .buttonStyle(.pressable)
                                 }
                             }
+                            .padding(.horizontal, 4)
                         }
                     }
-                }
 
-                Section {
-                    NavigationLink { SettingsView() } label: { Label("Settings", systemImage: "gearshape") }
-                    if app.isLoggedIn {
-                        Button(role: .destructive) { app.logout() } label: {
-                            Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
+                    VStack(spacing: 0) {
+                        NavigationLink { SettingsView() } label: { LibraryRow(icon: "gearshape.fill", title: "Settings") }
+                            .buttonStyle(.pressable)
+                        if app.isLoggedIn {
+                            Divider().padding(.leading, 56)
+                            Button(role: .destructive) {
+                                Haptics.tap()
+                                app.logout()
+                            } label: {
+                                LibraryRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out", tint: .red)
+                            }
+                            .buttonStyle(.pressable)
                         }
                     }
+                    .glassCard()
                 }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 100)
             }
-            .listStyle(.insetGrouped)
+            .background(LeleBackground())
             .refreshable { await vm.load(force: true); await app.refreshAccount() }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { LeleTopBar(showSearch: $showSearch) }
@@ -119,6 +107,89 @@ struct LibraryView: View {
         }
         .task { await vm.load() }
         .onChange(of: app.isLoggedIn) { _ in Task { await vm.load(force: true) } }
+    }
+
+    @ViewBuilder private var profileCard: some View {
+        if app.isLoggedIn {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 14) {
+                    Avatar(url: app.accountAvatar, size: 68)
+                        .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 1))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(app.accountName ?? String(localized: "Signed in"))
+                            .font(.system(.title2, design: .rounded).weight(.bold))
+                        if let h = app.accountHandle { Text(h).font(.subheadline).foregroundStyle(.secondary) }
+                    }
+                    Spacer(minLength: 0)
+                }
+                if let id = app.accountChannelId {
+                    NavigationLink(value: Route.channel(id: id, name: app.accountName)) {
+                        Label("Your channel", systemImage: "person.crop.square.fill")
+                            .font(.subheadline.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .foregroundStyle(.black)
+                            .background(Color.white, in: Capsule())
+                    }
+                    .buttonStyle(.pressable)
+                } else {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Looking for your channel…").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .task { await app.refreshAccount() }
+                }
+            }
+            .padding(16)
+            .glassCard(radius: 26)
+        } else {
+            Button {
+                Haptics.tap()
+                showLogin = true
+            } label: {
+                HStack(spacing: 14) {
+                    Image(systemName: "person.crop.circle.fill")
+                        .font(.system(size: 54))
+                        .foregroundStyle(.white.opacity(0.7))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Sign in").font(.system(.title2, design: .rounded).weight(.bold))
+                        Text("Subscriptions, history, likes and playlists").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                }
+                .padding(16)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.pressable)
+            .foregroundStyle(.primary)
+            .glassCard(radius: 26)
+        }
+    }
+}
+
+struct LibraryRow: View {
+    let icon: String
+    let title: LocalizedStringKey
+    var trailing: String? = nil
+    var busy = false
+    var tint: Color = .white
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .frame(width: 26)
+                .foregroundStyle(tint)
+            Text(title).font(.body.weight(.medium)).foregroundStyle(tint)
+            Spacer()
+            if busy { ProgressView().controlSize(.small) }
+            if let trailing { Text(trailing).foregroundStyle(.secondary) }
+            Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 15)
+        .contentShape(Rectangle())
     }
 }
 
@@ -167,7 +238,7 @@ struct HistoryView: View {
                         .padding(.bottom, 4)
                     ForEach(Array(block.videosArray.enumerated()), id: \.offset) { _, item in
                         NavigationLink(value: Route.video(item.video)) { VideoRow(video: item.video) }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.pressable)
                     }
                     if bi == vm.blocks.count - 1 {
                         Color.clear.frame(height: 1).task { await vm.loadMore() }
@@ -175,6 +246,7 @@ struct HistoryView: View {
                 }
             }
         }
+        .background(LeleBackground())
         .navigationTitle("History")
         .navigationBarTitleDisplayMode(.inline)
         .task { await vm.load() }

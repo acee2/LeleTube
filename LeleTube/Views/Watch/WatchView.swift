@@ -78,8 +78,9 @@ struct WatchView: View {
     @State private var showComments = false
     @State private var showDownload = false
     @State private var showSave = false
-    @State private var showQuality = false
+    @State private var showTranscript = false
     @State private var showLoginAlert = false
+    @State private var fullscreen = false
     @State private var autoNext: YTVideo?
 
     init(video: YTVideo) {
@@ -97,18 +98,27 @@ struct WatchView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     header
-                    actionsBar
                     channelBar
+                    actionsBar
                     commentsTeaser
-                    Divider().padding(.vertical, 6)
+                    if !vm.related.isEmpty {
+                        Text("Up next")
+                            .font(.system(.headline, design: .rounded))
+                            .padding(.horizontal, 16)
+                            .padding(.top, 18)
+                            .padding(.bottom, 4)
+                    }
                     ForEach(Array(vm.related.enumerated()), id: \.offset) { i, r in
                         ResultLink(result: r)
                             .task { await vm.loadMoreRelated(index: i) }
                     }
                     if vm.info == nil && vm.infoError == nil { LoadingView() }
                 }
+                .animation(.lele, value: vm.info == nil)
             }
+            .background(AmbientGlow(url: video.bestThumbnail))
         }
+        .background(Color.black.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .task {
@@ -126,28 +136,39 @@ struct WatchView: View {
         .navigationDestination(isPresented: Binding(get: { autoNext != nil }, set: { if !$0 { autoNext = nil } })) {
             if let next = autoNext { WatchView(video: next) }
         }
+        .fullScreenCover(isPresented: $fullscreen, onDismiss: { Orientation.set(.portrait) }) {
+            CleanPlayerView(player: player.player, controller: player, isFullscreen: true) {
+                fullscreen = false
+            }
+            .ignoresSafeArea()
+            .statusBarHidden()
+            .persistentSystemOverlays(.hidden)
+            .onAppear { Orientation.set(.landscapeRight) }
+        }
         .sheet(isPresented: $showDescription) {
             DescriptionSheet(info: vm.info, title: title)
                 .presentationDetents([.medium, .large])
+                .presentationBackground(.ultraThinMaterial)
         }
         .sheet(isPresented: $showComments) {
             CommentsSheet(token: vm.info?.commentsContinuationToken, count: vm.info?.commentsCount)
                 .presentationDetents([.medium, .large])
+                .presentationBackground(.ultraThinMaterial)
         }
         .sheet(isPresented: $showDownload) {
             DownloadSheet(video: video, title: title, channel: channelName)
                 .presentationDetents([.medium, .large])
+                .presentationBackground(.ultraThinMaterial)
         }
         .sheet(isPresented: $showSave) {
             SaveToPlaylistSheet(video: video)
                 .presentationDetents([.medium, .large])
+                .presentationBackground(.ultraThinMaterial)
         }
-        .confirmationDialog("Quality", isPresented: $showQuality, titleVisibility: .visible) {
-            ForEach(player.resolved?.qualities ?? []) { q in
-                Button(q.label + (q.id == player.currentQuality?.id ? " ✓" : "")) {
-                    Task { await player.select(quality: q) }
-                }
-            }
+        .sheet(isPresented: $showTranscript) {
+            TranscriptSheet(video: video, title: title)
+                .presentationDetents([.medium, .large])
+                .presentationBackground(.ultraThinMaterial)
         }
         .alert("Sign in required", isPresented: $showLoginAlert) {
             Button("OK", role: .cancel) {}
@@ -161,17 +182,25 @@ struct WatchView: View {
     private var playerArea: some View {
         ZStack {
             Color.black
-            if player.currentVideoId == video.videoId {
-                PlayerView(player: player.player)
-            }
-            if player.isLoading {
-                ProgressView().tint(.white)
+            if player.currentVideoId == video.videoId, !fullscreen {
+                CleanPlayerView(player: player.player, controller: player) {
+                    fullscreen = true
+                }
+            } else {
+                Thumb(url: video.bestThumbnail).opacity(0.6)
             }
             if let err = player.errorMessage {
-                VStack(spacing: 8) {
+                VStack(spacing: 10) {
                     Text(err).font(.footnote).multilineTextAlignment(.center).foregroundStyle(.white)
-                    Button("Retry") { Task { await player.retry() } }
-                        .buttonStyle(.borderedProminent)
+                    Button {
+                        Task { await player.retry() }
+                    } label: {
+                        Label("Retry", systemImage: "arrow.clockwise")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 16).padding(.vertical, 9)
+                    }
+                    .buttonStyle(.pressable)
+                    .glassCapsule(interactive: true)
                 }
                 .padding()
             }
@@ -183,10 +212,13 @@ struct WatchView: View {
     // MARK: Info
 
     private var header: some View {
-        Button { showDescription = true } label: {
-            VStack(alignment: .leading, spacing: 6) {
+        Button {
+            Haptics.tap()
+            showDescription = true
+        } label: {
+            VStack(alignment: .leading, spacing: 7) {
                 Text(title)
-                    .font(.title3.weight(.bold))
+                    .font(.system(.title3, design: .rounded).weight(.bold))
                     .multilineTextAlignment(.leading)
                     .lineLimit(3)
                 HStack(spacing: 6) {
@@ -198,9 +230,11 @@ struct WatchView: View {
                 .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 6)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 
     private var channelBar: some View {
@@ -208,7 +242,7 @@ struct WatchView: View {
             if let id = channelId {
                 NavigationLink(value: Route.channel(id: id, name: channelName)) {
                     HStack(spacing: 10) {
-                        Avatar(url: vm.info?.channel?.thumbnails.smallest ?? video.channel?.thumbnails.smallest, size: 38)
+                        Avatar(url: vm.info?.channel?.thumbnails.smallest ?? video.channel?.thumbnails.smallest, size: 40)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(channelName).font(.subheadline.weight(.semibold)).lineLimit(1)
                             if let subs = vm.info?.channel?.subscriberCount {
@@ -217,21 +251,15 @@ struct WatchView: View {
                         }
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
             }
             Spacer()
-            Button {
+            SubscribeButton(subscribed: vm.subscribed == true) {
                 guard app.isLoggedIn else { showLoginAlert = true; return }
                 Task { await vm.toggleSubscribe() }
-            } label: {
-                Text(vm.subscribed == true ? "Subscribed" : "Subscribe")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 16).padding(.vertical, 8)
-                    .background(vm.subscribed == true ? Color.white.opacity(0.12) : Color.white, in: Capsule())
-                    .foregroundStyle(vm.subscribed == true ? Color.white : Color.black)
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 16)
         .padding(.vertical, 8)
     }
 
@@ -241,53 +269,50 @@ struct WatchView: View {
                 HStack(spacing: 0) {
                     Button {
                         guard app.isLoggedIn else { showLoginAlert = true; return }
+                        Haptics.soft()
                         Task { await vm.toggleLike() }
                     } label: {
                         Label(vm.info?.likesCount.defaultState ?? "", systemImage: vm.likeStatus == .liked ? "hand.thumbsup.fill" : "hand.thumbsup")
-                            .padding(.leading, 14).padding(.trailing, 10).padding(.vertical, 8)
+                            .padding(.leading, 15).padding(.trailing, 11).padding(.vertical, 10)
                     }
-                    Divider().frame(height: 20)
+                    Rectangle().fill(.white.opacity(0.2)).frame(width: 0.7, height: 18)
                     Button {
                         guard app.isLoggedIn else { showLoginAlert = true; return }
+                        Haptics.soft()
                         Task { await vm.toggleDislike() }
                     } label: {
                         Image(systemName: vm.likeStatus == .disliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
-                            .padding(.leading, 10).padding(.trailing, 14).padding(.vertical, 8)
+                            .padding(.leading, 11).padding(.trailing, 15).padding(.vertical, 10)
                     }
                 }
-                .background(Color.white.opacity(0.12), in: Capsule())
+                .buttonStyle(.pressable)
+                .glassCapsule(interactive: true)
 
                 Chip(title: "Download", icon: "arrow.down.circle.fill", highlighted: true) { showDownload = true }
+                Chip(title: "Transcript", icon: "text.quote") { showTranscript = true }
                 ShareLink(item: URL(string: "https://youtu.be/\(video.videoId)")!) {
                     Label("Share", systemImage: "arrowshape.turn.up.right")
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(Color.white.opacity(0.12), in: Capsule())
+                        .padding(.horizontal, 15).padding(.vertical, 10)
                 }
+                .buttonStyle(.pressable)
+                .glassCapsule(interactive: true)
                 Chip(title: "Save", icon: "bookmark") {
                     guard app.isLoggedIn else { showLoginAlert = true; return }
                     showSave = true
                 }
-                if !(player.resolved?.qualities.isEmpty ?? true) {
-                    Chip(title: LocalizedStringKey(player.currentQuality?.label ?? "Quality"), icon: "slider.horizontal.3") { showQuality = true }
-                }
-                Menu {
-                    ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0], id: \.self) { r in
-                        Button(String(format: "%gx", r) + (Float(r) == player.rate ? " ✓" : "")) { player.setRate(Float(r)) }
-                    }
-                } label: {
-                    Label(String(format: "%gx", player.rate), systemImage: "speedometer")
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(Color.white.opacity(0.12), in: Capsule())
-                }
             }
-            .font(.subheadline.weight(.medium))
+            .font(.subheadline.weight(.semibold))
             .foregroundStyle(.primary)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
         }
     }
 
     private var commentsTeaser: some View {
-        Button { showComments = true } label: {
+        Button {
+            Haptics.tap()
+            showComments = true
+        } label: {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("Comments").font(.subheadline.weight(.semibold))
@@ -302,12 +327,37 @@ struct WatchView: View {
                     }
                 }
             }
-            .padding(12)
-            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-            .padding(.horizontal, 12)
-            .padding(.top, 4)
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glassCard(radius: 20)
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
+    }
+}
+
+struct SubscribeButton: View {
+    let subscribed: Bool
+    let action: () -> Void
+    var body: some View {
+        Button {
+            Haptics.soft()
+            action()
+        } label: {
+            HStack(spacing: 6) {
+                if subscribed { Image(systemName: "bell.fill").transition(.scale.combined(with: .opacity)) }
+                Text(subscribed ? "Subscribed" : "Subscribe")
+            }
+            .font(.subheadline.weight(.bold))
+            .padding(.horizontal, 18).padding(.vertical, 10)
+            .foregroundStyle(subscribed ? Color.white : Color.black)
+            .background(subscribed ? Color.clear : Color.white, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.pressable)
+        .glassCapsule(interactive: true)
+        .animation(.lele, value: subscribed)
     }
 }
 
@@ -317,12 +367,18 @@ struct Chip: View {
     var highlighted = false
     let action: () -> Void
     var body: some View {
-        Button(action: action) {
+        Button {
+            Haptics.tap()
+            action()
+        } label: {
             Label(title, systemImage: icon)
-                .padding(.horizontal, 14).padding(.vertical, 8)
-                .background(highlighted ? Color.accentColor : Color.white.opacity(0.12), in: Capsule())
-                .foregroundStyle(.white)
+                .padding(.horizontal, 15).padding(.vertical, 10)
+                .foregroundStyle(highlighted ? Color.black : Color.white)
+                .background(highlighted ? Color.white : Color.clear, in: Capsule())
+                .contentShape(Capsule())
         }
+        .buttonStyle(.pressable)
+        .glassCapsule(interactive: true)
     }
 }
 

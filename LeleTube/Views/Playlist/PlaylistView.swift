@@ -52,7 +52,8 @@ struct PlaylistView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Thumb(url: vm.response?.thumbnails.best ?? vm.videos.first?.bestThumbnail)
                         .aspectRatio(16 / 9, contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .shadow(color: .black.opacity(0.4), radius: 18, y: 10)
                     Text(vm.response?.title ?? title ?? "")
                         .font(.title2.weight(.bold))
                     Text([vm.response?.channel.first?.name, vm.response?.videoCount, vm.response?.viewCount].compactMap { $0 }.joined(separator: " · "))
@@ -66,23 +67,25 @@ struct PlaylistView: View {
                             Label("Play all", systemImage: "play.fill")
                                 .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
+                                .padding(.vertical, 12)
                                 .background(Color.white, in: Capsule())
                                 .foregroundStyle(.black)
                         }
+                        .buttonStyle(.pressable)
                     }
                 }
-                .padding(12)
+                .padding(16)
 
                 if vm.response == nil && vm.error == nil { LoadingView() }
                 if let e = vm.error { ErrorView(message: e) { vm.error = nil; Task { await vm.load() } } }
                 ForEach(Array(vm.videos.enumerated()), id: \.offset) { i, v in
                     NavigationLink(value: Route.video(v)) { VideoRow(video: v) }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressable)
                         .task { await vm.loadMore(index: i) }
                 }
             }
         }
+        .background(ZStack { LeleBackground(); AmbientGlow(url: vm.response?.thumbnails.best ?? vm.videos.first?.bestThumbnail) })
         .navigationTitle(vm.response?.title ?? title ?? "")
         .navigationBarTitleDisplayMode(.inline)
         .task { await vm.load() }

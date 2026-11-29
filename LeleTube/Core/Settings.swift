@@ -21,6 +21,8 @@ enum Prefs {
     static let autoplayKey = "pref.autoplay"
     static let backgroundPlayKey = "pref.backgroundPlay"
     static let playbackSpeedKey = "pref.playbackSpeed"
+    static let autoStartKey = "pref.autoStart"
+    static var autoStart: Bool { UserDefaults.standard.object(forKey: autoStartKey) as? Bool ?? true }
 
     static var defaultQuality: Int { UserDefaults.standard.integer(forKey: defaultQualityKey) }
     static var backgroundPlay: Bool { UserDefaults.standard.object(forKey: backgroundPlayKey) as? Bool ?? true }
