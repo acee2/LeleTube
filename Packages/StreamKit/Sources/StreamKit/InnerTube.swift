@@ -282,12 +282,23 @@ class InnerTube {
             let audioSampleRate: String?
             let audioChannels: Int?
             let audioTrack: AudioTrack?
+            let initRange: ByteRange?   // LeleTube: fMP4 init segment
+            let indexRange: ByteRange?  // LeleTube: sidx box
             let drmFamilies: [String]?
             let signatureCipher: String? // not tested yet
             var s: String? // assigned from Extraction.applyDescrambler
             var sp: String? // signature parameter name from signatureCipher
         }
         
+        struct ByteRange: Decodable {
+            let start: String
+            let end: String
+            var range: ClosedRange<Int>? {
+                guard let a = Int(start), let b = Int(end), b >= a else { return nil }
+                return a...b
+            }
+        }
+
         struct AudioTrack: Decodable {
             let displayName: String
             let id: String

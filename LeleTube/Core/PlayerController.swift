@@ -30,7 +30,7 @@ final class PlayerController: ObservableObject {
     @Published private(set) var currentAudioId: String?
     @Published private(set) var captionTracks: [YTCaption] = []
     @Published private(set) var selectedCaption: YTCaption?
-    @Published private(set) var captionParts: [VideoCaptionsResponse.CaptionPart] = []
+    @Published private(set) var captionCues: [CaptionCue] = []
 
     // Queue
     /// Videos that "next" plays (filled by the watch screen with the recommendations).
@@ -39,6 +39,9 @@ final class PlayerController: ObservableObject {
     private var hlsAudioGroup: AVMediaSelectionGroup?
     private var hlsAudioOptions: [AVMediaSelectionOption] = []
     private var userPickedAudio = false
+    private var pendingAudioLanguage: String?
+    private var dashLoader: DashHLSLoader?
+    private var isDash = false
 
     var title: String = ""
     var author: String = ""
@@ -92,6 +95,11 @@ final class PlayerController: ObservableObject {
 
     // MARK: Loading
 
+    private enum FirstPlayable {
+        case hls(URL)
+        case streams(ResolvedStreams)
+    }
+
     func load(videoId: String, title: String, author: String, artwork: URL?, startAt: Double = 0) async {
         if currentVideoId == videoId, player.currentItem != nil { return }
         let token = UUID()
@@ -108,86 +116,110 @@ final class PlayerController: ObservableObject {
         resolved = nil
         qualityCap = Prefs.defaultQuality == 0 ? nil : Prefs.defaultQuality
         fallbacks = []
-        directAudioOverride = nil
-        loadArtwork()
-
+        dashLoader = nil
+        isDash = false
         audioChoices = []
         currentAudioId = nil
         captionTracks = []
         selectedCaption = nil
-        captionParts = []
+        captionCues = []
         hlsAudioGroup = nil
         hlsAudioOptions = []
         userPickedAudio = false
+        pendingAudioLanguage = nil
+        loadArtwork()
 
-        // 1) One small request for the HLS manifest → playback starts right away and buffers as you watch.
-        let fast = await StreamService.shared.fast(videoId: videoId)
+        // Two lookups in parallel; play with whichever is ready first.
+        let fastTask = Task { await StreamService.shared.fast(videoId: videoId) }
+        let streamsTask = Task { try? await StreamService.shared.resolve(videoId: videoId) }
+        Task {
+            let captions = await fastTask.value.captions
+            if loadToken == token { setCaptionTracks(captions) }
+        }
+
+        let first: FirstPlayable? = await withTaskGroup(of: FirstPlayable?.self) { group in
+            group.addTask { await fastTask.value.hls.map { FirstPlayable.hls($0) } }
+            group.addTask { await streamsTask.value.map { FirstPlayable.streams($0) } }
+            for await x in group {
+                if let x { group.cancelAll(); return x }
+            }
+            return nil
+        }
         guard loadToken == token else { return }
-        setCaptionTracks(fast.captions)
 
-        if let hls = fast.hls {
-            play(hls: hls, seekTo: startAt)
+        switch first {
+        case .hls(let url):
+            play(hls: url, seekTo: startAt)
             fallbacks = [{
-                let r = try await StreamService.shared.resolve(videoId: videoId)
-                return try await PlayerController.shared.directItem(streams: r)
+                guard let r = await streamsTask.value else { throw StreamServiceError.noPlayableStream }
+                return try await PlayerController.shared.bestItem(for: r, videoId: videoId)
             }]
             isLoading = false
-            // 2) In the background: full stream list (downloads, quality list, dubbed audio).
             Task {
-                guard let r = try? await StreamService.shared.resolve(videoId: videoId), loadToken == token else { return }
+                guard let r = await streamsTask.value, loadToken == token else { return }
                 resolved = r
-                await reconcileAudioLanguages()
+                await reconcileAudioLanguages(videoId: videoId)
             }
-            return
-        }
-
-        do {
-            let r = try await StreamService.shared.resolve(videoId: videoId)
-            guard loadToken == token else { return }
+        case .streams(let r):
             resolved = r
-            if let hls = r.liveHLS ?? r.autoHLS {
-                play(hls: hls, seekTo: startAt)
-                fallbacks = [{ try await PlayerController.shared.directItem(streams: r) }]
-            } else {
-                source = .direct
-                setItem(try await directItem(streams: r), seekTo: startAt)
-                rebuildDirectAudioChoices()
+            do {
+                setItem(try await bestItem(for: r, videoId: videoId), seekTo: startAt)
+                if !isDash, let hls = await fastTask.value.hls, loadToken == token {
+                    fallbacks = [{ AVPlayerItem(url: hls) }]
+                }
+            } catch {
+                errorMessage = error.localizedDescription
             }
-        } catch {
-            if loadToken == token { errorMessage = error.localizedDescription }
+            isLoading = false
+        case nil:
+            errorMessage = String(localized: "No playable stream was found for this video.")
+            isLoading = false
         }
-        isLoading = false
+    }
+
+    /// Best way to play resolved streams: YouTube-style chunked DASH, then HLS, then a progressive file.
+    fileprivate func bestItem(for r: ResolvedStreams, videoId: String) async throws -> AVPlayerItem {
+        if let live = r.liveHLS {
+            source = .hls(live)
+            isDash = false
+            return configuredHLSItem(AVPlayerItem(url: live))
+        }
+        if let dash = r.dash {
+            let loader = DashHLSLoader(manifest: dash, preferredLanguage: pendingAudioLanguage ?? AudioLanguage.preferred)
+            dashLoader = loader
+            isDash = true
+            let asset = loader.makeAsset(videoId: videoId)
+            source = .hls(asset.url)
+            return configuredHLSItem(AVPlayerItem(asset: asset))
+        }
+        if let hls = r.autoHLS {
+            source = .hls(hls)
+            isDash = false
+            return configuredHLSItem(AVPlayerItem(url: hls))
+        }
+        source = .direct
+        isDash = false
+        let cap = qualityCap ?? 1080
+        // Progressive files play while they download (no merging needed).
+        if let url = (r.qualities.first(where: { $0.height <= cap && $0.progressiveURL != nil }) ?? r.qualities.first(where: { $0.progressiveURL != nil }))?.progressiveURL {
+            return AVPlayerItem(url: url)
+        }
+        guard let q = r.qualities.first(where: { $0.height <= cap }) ?? r.qualities.last,
+              let v = q.videoURL, let a = q.audioURL else { throw StreamServiceError.noPlayableStream }
+        return AVPlayerItem(asset: try await Self.makeComposition(videoURL: v, audioURL: a))
+    }
+
+    private func configuredHLSItem(_ item: AVPlayerItem) -> AVPlayerItem {
+        item.preferredForwardBufferDuration = 0           // buffer just ahead, start ASAP
+        item.startsOnFirstEligibleVariant = true           // start light, then climb
+        applyCap(to: item)
+        return item
     }
 
     private func play(hls: URL, seekTo: Double) {
         source = .hls(hls)
-        let item = AVPlayerItem(url: hls)
-        item.preferredForwardBufferDuration = 0          // let AVFoundation buffer just ahead, start ASAP
-        item.startsOnFirstEligibleVariant = true          // start on a light variant, then climb
-        applyCap(to: item)
-        setItem(item, seekTo: seekTo)
-    }
-
-    /// Direct (non-HLS) item: progressive file when possible (plays while downloading),
-    /// separate audio+video only as last resort.
-    private var directAudioOverride: URL?
-
-    fileprivate func directItem(streams r: ResolvedStreams) async throws -> AVPlayerItem {
-        let cap = qualityCap ?? 1080
-        let best = r.qualities.first(where: { $0.height <= cap }) ?? r.qualities.last
-        // A chosen dub needs separate audio: skip progressive (it only has the original audio).
-        if let override = directAudioOverride,
-           let q = r.qualities.first(where: { $0.height <= cap && $0.videoURL != nil }) ?? r.qualities.first(where: { $0.videoURL != nil }),
-           let v = q.videoURL {
-            return AVPlayerItem(asset: try await Self.makeComposition(videoURL: v, audioURL: override))
-        }
-        if let url = best?.progressiveURL { return AVPlayerItem(url: url) }
-        // On Auto, a progressive file starts instantly: prefer it over merging separate tracks.
-        if qualityCap == nil, let url = r.qualities.first(where: { $0.progressiveURL != nil })?.progressiveURL {
-            return AVPlayerItem(url: url)
-        }
-        guard let q = best, let v = q.videoURL, let a = q.audioURL else { throw StreamServiceError.noPlayableStream }
-        return AVPlayerItem(asset: try await Self.makeComposition(videoURL: v, audioURL: a))
+        isDash = false
+        setItem(configuredHLSItem(AVPlayerItem(url: hls)), seekTo: seekTo)
     }
 
     func retry() async {
@@ -197,17 +229,17 @@ final class PlayerController: ObservableObject {
         await load(videoId: id, title: title, author: author, artwork: artworkURL)
     }
 
-    /// Change quality. With HLS this is instant (no reload): AVPlayer just switches variant.
+    /// Change quality. With HLS/DASH this is instant (no reload): AVPlayer just switches variant.
     func setQuality(_ height: Int?) async {
         qualityCap = height
         switch source {
         case .hls:
             if let item = player.currentItem { applyCap(to: item) }
         case .direct:
-            guard let r = resolved else { return }
+            guard let r = resolved, let id = currentVideoId else { return }
             let time = player.currentTime().seconds
             isLoading = true
-            do { setItem(try await directItem(streams: r), seekTo: time.isFinite ? time : 0) }
+            do { setItem(try await bestItem(for: r, videoId: id), seekTo: time.isFinite ? time : 0) }
             catch { errorMessage = error.localizedDescription }
             isLoading = false
         }
@@ -272,14 +304,12 @@ final class PlayerController: ObservableObject {
             refreshNowPlaying()
             if case .hls = source { Task { await loadHLSAudioOptions(item) } }
         case .failed:
-            // HLS refused (it happens): fall back to the direct stream.
             guard !fallbacks.isEmpty else {
                 errorMessage = item.error?.localizedDescription ?? String(localized: "No playable stream was found for this video.")
                 return
             }
             let next = fallbacks.removeFirst()
             let time = player.currentTime().seconds
-            source = .direct
             isLoading = true
             Task {
                 do { setItem(try await next(), seekTo: time.isFinite ? time : 0) }
@@ -321,6 +351,7 @@ final class PlayerController: ObservableObject {
         currentVideoId = nil
         currentVideo = nil
         resolved = nil
+        dashLoader = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
@@ -356,69 +387,53 @@ final class PlayerController: ObservableObject {
         }
     }
 
-    // MARK: Audio languages
+    // MARK: Audio languages (like YouTube: every dub is a track of the same stream)
 
     private func loadHLSAudioOptions(_ item: AVPlayerItem) async {
         guard let group = try? await item.asset.loadMediaSelectionGroup(for: .audible), item === player.currentItem else { return }
         hlsAudioGroup = group
         hlsAudioOptions = group.options
+        let lang = pendingAudioLanguage ?? AudioLanguage.preferred
         if group.options.count > 1 {
             audioChoices = group.options.enumerated().map { i, o in
                 AudioChoice(id: "hls:\(i)", name: o.displayName, languageCode: o.extendedLanguageTag ?? o.locale?.identifier)
             }
-            let lang = AudioLanguage.preferred
-            if !userPickedAudio, let i = group.options.firstIndex(where: { AudioLanguage.matches($0.extendedLanguageTag ?? $0.locale?.identifier, lang) }) {
+            if !userPickedAudio || pendingAudioLanguage != nil,
+               let i = group.options.firstIndex(where: { AudioLanguage.matches($0.extendedLanguageTag ?? $0.locale?.identifier, lang) }) {
                 item.select(group.options[i], in: group)
                 currentAudioId = "hls:\(i)"
             } else if let sel = item.currentMediaSelection.selectedMediaOption(in: group), let i = group.options.firstIndex(of: sel) {
                 currentAudioId = "hls:\(i)"
             }
+        } else {
+            audioChoices = []
         }
-        await reconcileAudioLanguages()
+        pendingAudioLanguage = nil
+        if let id = currentVideoId { await reconcileAudioLanguages(videoId: id) }
     }
 
-    /// If the HLS stream has no track in the user's language but YouTube has a dub, switch to it.
-    private func reconcileAudioLanguages() async {
-        guard let r = resolved else { return }
-        let dubs = Dictionary(grouping: r.audio.filter { $0.languageCode != nil }, by: { $0.languageCode! })
-        guard dubs.count > 1 else { return }
-        if hlsAudioOptions.count > 1 { return }          // HLS already offers languages
-        rebuildDirectAudioChoices()
+    /// Started on YouTube's own HLS but it lacks the user's language (or other dubs)? Move to DASH, which has them all.
+    private func reconcileAudioLanguages(videoId: String) async {
+        guard !isDash, let r = resolved, let dash = r.dash, dash.audios.count > 1 else { return }
         let lang = AudioLanguage.preferred
-        guard !userPickedAudio, currentAudioId == nil,
-              let match = r.audio.first(where: { AudioLanguage.matches($0.languageCode, lang) }), !match.isDefault else {
-            if currentAudioId == nil, let def = r.audio.first(where: { $0.isDefault }), let code = def.languageCode { currentAudioId = "dir:\(code)" }
-            return
-        }
-        await switchToDirect(audio: match)
+        let hlsHasLang = hlsAudioOptions.contains { AudioLanguage.matches($0.extendedLanguageTag ?? $0.locale?.identifier, lang) }
+        let dashHasLang = dash.audios.contains { AudioLanguage.matches($0.language, lang) }
+        guard (dashHasLang && !hlsHasLang) || dash.audios.count > max(1, hlsAudioOptions.count) else { return }
+        await switchToDash(videoId: videoId, language: nil)
     }
 
-    private func rebuildDirectAudioChoices() {
-        guard let r = resolved else { return }
-        var seen = Set<String>()
-        let choices = r.audio.compactMap { a -> AudioChoice? in
-            guard let code = a.languageCode, seen.insert(code).inserted else { return nil }
-            return AudioChoice(id: "dir:\(code)", name: a.languageName ?? code, languageCode: code)
-        }
-        if choices.count > 1 { audioChoices = choices }
-    }
-
-    private func switchToDirect(audio: AudioOption) async {
-        guard let r = resolved else { return }
+    private func switchToDash(videoId: String, language: String?) async {
+        guard let r = resolved, r.dash != nil else { return }
         let time = player.currentTime().seconds
         let wasPlaying = player.rate != 0 || Prefs.autoStart
-        directAudioOverride = audio.url
-        source = .direct
-        isLoading = true
+        pendingAudioLanguage = language
         do {
-            let item = try await directItem(streams: r)
+            let item = try await bestItem(for: r, videoId: videoId)
             firstItemForVideo = !wasPlaying
             setItem(item, seekTo: time.isFinite ? time : 0)
-            if let code = audio.languageCode { currentAudioId = "dir:\(code)" }
         } catch {
             errorMessage = error.localizedDescription
         }
-        isLoading = false
     }
 
     func selectAudio(_ choice: AudioChoice) async {
@@ -426,59 +441,40 @@ final class PlayerController: ObservableObject {
         if choice.id.hasPrefix("hls:"), let i = Int(choice.id.dropFirst(4)), let group = hlsAudioGroup, i < hlsAudioOptions.count {
             player.currentItem?.select(hlsAudioOptions[i], in: group)
             currentAudioId = choice.id
-            return
         }
-        guard let r = resolved, let code = choice.languageCode,
-              let a = r.audio.first(where: { $0.languageCode == code }) else { return }
-        await switchToDirect(audio: a)
-        currentAudioId = choice.id
     }
 
-    // MARK: Subtitles
+    // MARK: Subtitles (YouTube's own timed text, json3)
 
     private func setCaptionTracks(_ tracks: [YTCaption]) {
         var list = tracks.filter { !$0.isTranslated }
+        // Real captions first, auto-generated after.
+        list.sort { ($0.isAutoGenerated ? 1 : 0) < ($1.isAutoGenerated ? 1 : 0) }
         let lang = Locale.current.language.languageCode?.identifier ?? "en"
-        // Auto-translated subtitles in the iPhone language, when no native track exists.
-        if !list.contains(where: { AudioLanguage.matches($0.languageCode, lang) }), let base = list.first(where: { !$0.isAutoGenerated }) ?? list.first,
-           var comps = URLComponents(url: base.url, resolvingAgainstBaseURL: false) {
-            comps.queryItems = (comps.queryItems ?? []).filter { $0.name != "tlang" } + [URLQueryItem(name: "tlang", value: lang)]
-            if let u = comps.url {
-                let name = (Locale.current.localizedString(forLanguageCode: lang) ?? lang).capitalized + " (" + String(localized: "auto-translated") + ")"
-                list.append(YTCaption(languageCode: lang, languageName: name, url: u, isTranslated: true))
-            }
+        if !list.contains(where: { AudioLanguage.matches($0.languageCode, lang) }),
+           let base = list.first, let u = CaptionLoader.translatedURL(base.url, to: lang) {
+            let name = (Locale.current.localizedString(forLanguageCode: lang) ?? lang).capitalized + " (" + String(localized: "auto-translated") + ")"
+            list.append(YTCaption(languageCode: lang, languageName: name, url: u, isTranslated: true))
         }
         captionTracks = list
         let pref = UserDefaults.standard.string(forKey: Prefs.subtitlesKey) ?? ""
-        if !pref.isEmpty, let t = list.first(where: { AudioLanguage.matches($0.languageCode, pref) && !$0.isAutoGenerated }) ?? list.first(where: { AudioLanguage.matches($0.languageCode, pref) }) {
+        if !pref.isEmpty, let t = list.first(where: { AudioLanguage.matches($0.languageCode, pref) }) {
             Task { await selectCaption(t, remember: false) }
         }
     }
 
     func selectCaption(_ track: YTCaption?, remember: Bool = true) async {
         selectedCaption = track
-        captionParts = []
+        captionCues = []
         if remember { UserDefaults.standard.set(track?.languageCode ?? "", forKey: Prefs.subtitlesKey) }
         guard let track else { return }
-        if let r = try? await YTVideo.getCaptionsThrowing(youtubeModel: AppState.shared.model, captionType: track),
-           selectedCaption?.id == track.id {
-            captionParts = r.captionParts
+        if let cues = try? await CaptionLoader.load(track.url), selectedCaption?.id == track.id {
+            captionCues = cues
         }
     }
 
     func caption(at t: Double) -> String? {
-        guard !captionParts.isEmpty else { return nil }
-        // Parts are sorted by start time: binary search the last part that started before t.
-        var lo = 0, hi = captionParts.count - 1, found = -1
-        while lo <= hi {
-            let mid = (lo + hi) / 2
-            if captionParts[mid].startTime <= t { found = mid; lo = mid + 1 } else { hi = mid - 1 }
-        }
-        guard found >= 0 else { return nil }
-        let p = captionParts[found]
-        guard t <= p.startTime + max(p.duration, 0.8) else { return nil }
-        let text = TranscriptViewModel.clean(p.text)
-        return text.isEmpty ? nil : text
+        CaptionLoader.cue(in: captionCues, at: t)
     }
 
     // MARK: Lock screen / Control Center

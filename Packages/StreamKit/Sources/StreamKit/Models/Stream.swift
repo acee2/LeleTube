@@ -39,6 +39,15 @@ public struct Stream: Sendable {
     public private(set) var audioTrackName: String? = nil
     public private(set) var audioTrackId: String? = nil
     public private(set) var audioTrackIsDefault: Bool = false
+    /// LeleTube addition: data needed to stream adaptive formats in small chunks (DASH → HLS).
+    public private(set) var initRange: ClosedRange<Int>? = nil
+    public private(set) var indexRange: ClosedRange<Int>? = nil
+    public private(set) var width: Int? = nil
+    public private(set) var height: Int? = nil
+    public private(set) var fps: Int? = nil
+    public private(set) var durationMs: Int? = nil
+    public private(set) var codecsString: String? = nil
+    public private(set) var contentLength: Int? = nil
     
     init(format: InnerTube.StreamingData.Format, availableAt: Date) throws {
         guard let url = format.url.flatMap({ URL(string: $0) }),
@@ -81,6 +90,17 @@ public struct Stream: Sendable {
         self.audioTrackName = format.audioTrack?.displayName
         self.audioTrackId = format.audioTrack?.id
         self.audioTrackIsDefault = format.audioTrack?.audioIsDefault ?? false
+        self.initRange = format.initRange?.range
+        self.indexRange = format.indexRange?.range
+        self.width = format.width
+        self.height = format.height
+        self.fps = format.fps
+        self.durationMs = format.approxDurationMs.flatMap { Int($0) }
+        self.contentLength = format.contentLength.flatMap { Int($0) }
+        if let r = format.mimeType.range(of: "codecs=\"") {
+            let rest = format.mimeType[r.upperBound...]
+            self.codecsString = rest.split(separator: "\"").first.map(String.init)
+        }
     }
     
     init(remoteStream: RemoteStream) throws {

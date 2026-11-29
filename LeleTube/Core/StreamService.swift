@@ -57,6 +57,8 @@ struct ResolvedStreams {
     let liveHLS: URL?
     /// HLS manifest for regular videos (when YouTube provides one): starts fastest, adapts up to 1080p.
     var autoHLS: URL? = nil
+    /// Adaptive tracks to stream in small chunks, YouTube-style (all audio languages included).
+    var dash: DashManifest? = nil
 }
 
 enum StreamServiceError: LocalizedError {
@@ -150,8 +152,37 @@ actor StreamService {
         }
 
         let qualities = byHeight.values.sorted { $0.height > $1.height }
+
+        // DASH tracks (byte-range streaming like the YouTube app).
+        var dashVideos: [DashTrack] = []
+        var seenVideo = Set<String>()
+        for s in streams.sorted(by: { ($0.bitrate ?? 0) > ($1.bitrate ?? 0) })
+        where s.includesVideoTrack && !s.includesAudioTrack && s.fileExtension == .mp4 && s.isNativelyPlayable {
+            guard let ir = s.initRange, let xr = s.indexRange, let h = s.height ?? s.videoResolution, h <= 1080,
+                  let codecs = s.codecsString, codecs.hasPrefix("avc1") else { continue }
+            let key = "\(h)-\(s.fps ?? 30)"
+            guard seenVideo.insert(key).inserted else { continue }
+            dashVideos.append(DashTrack(url: s.url, initRange: ir, indexRange: xr, bandwidth: s.bitrate ?? 1_000_000,
+                                        codecs: codecs, width: s.width, height: h, fps: s.fps,
+                                        language: nil, languageName: nil, isDefault: false))
+        }
+        var dashAudios: [DashTrack] = []
+        var seenLang = Set<String>()
+        for s in streams.sorted(by: { ($0.bitrate ?? 0) > ($1.bitrate ?? 0) })
+        where s.includesAudioTrack && !s.includesVideoTrack && s.fileExtension == .m4a {
+            guard let ir = s.initRange, let xr = s.indexRange else { continue }
+            let lang = s.audioTrackId.map { String($0.split(separator: ".").first ?? "") }
+            guard seenLang.insert(lang ?? "_").inserted else { continue }
+            dashAudios.append(DashTrack(url: s.url, initRange: ir, indexRange: xr, bandwidth: s.bitrate ?? 128_000,
+                                        codecs: s.codecsString ?? "mp4a.40.2", width: nil, height: nil, fps: nil,
+                                        language: lang, languageName: s.audioTrackName, isDefault: s.audioTrackIsDefault))
+        }
+        let durationMs = streams.compactMap(\.durationMs).max() ?? 0
+        let dash: DashManifest? = (!dashVideos.isEmpty && !dashAudios.isEmpty)
+            ? DashManifest(videos: dashVideos.sorted { ($0.height ?? 0) > ($1.height ?? 0) }, audios: dashAudios, duration: Double(durationMs) / 1000)
+            : nil
         guard !qualities.isEmpty || hls != nil else { throw StreamServiceError.noPlayableStream }
-        let resolved = ResolvedStreams(qualities: qualities, audio: audio, liveHLS: qualities.isEmpty ? hls : nil, autoHLS: hls)
+        let resolved = ResolvedStreams(qualities: qualities, audio: audio, liveHLS: qualities.isEmpty ? hls : nil, autoHLS: hls, dash: dash)
         cache[videoId] = (Date(), resolved)
         return resolved
     }
