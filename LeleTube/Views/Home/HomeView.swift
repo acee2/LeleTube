@@ -149,7 +149,6 @@ struct HomeView: View {
     @StateObject private var vm = HomeViewModel()
     @EnvironmentObject var app: AppState
     @State private var path = NavigationPath()
-    @State private var showSearch = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -177,8 +176,7 @@ struct HomeView: View {
             .background(LeleBackground())
             .refreshable { await vm.load(force: true) }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { LeleTopBar(showSearch: $showSearch) }
-            .navigationDestination(isPresented: $showSearch) { SearchView() }
+            .toolbar { LeleTopBar() }
             .leleRoutes()
         }
         .task { await vm.load() }

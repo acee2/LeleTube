@@ -66,6 +66,8 @@ public class YouTube {
     private var publishDate: String?
     
     let useOAuth: Bool
+    /// LeleTube addition: cookies of the signed-in user (for private videos).
+    public var authCookies: String?
     let allowOAuthCache: Bool
     
     let methods: [ExtractionMethod]
@@ -364,8 +366,8 @@ public class YouTube {
             
             let innertubeClients: [InnerTube.ClientType] = [.tvSamsung, .visionOS, .web]
             
-            let results: [Result<InnerTube.VideoInfo, Error>] = await innertubeClients.concurrentMap { [videoID, useOAuth, allowOAuthCache] client in
-                let innertube = InnerTube(client: client, signatureTimestamp: signatureTimestamp, ytcfg: ytcfg, useOAuth: useOAuth, allowCache: allowOAuthCache)
+            let results: [Result<InnerTube.VideoInfo, Error>] = await innertubeClients.concurrentMap { [videoID, useOAuth, allowOAuthCache, authCookies] client in
+                let innertube = InnerTube(client: client, signatureTimestamp: signatureTimestamp, ytcfg: ytcfg, useOAuth: useOAuth, allowCache: allowOAuthCache, authCookies: authCookies)
                 
                 do {
                     let innertubeResponse = try await innertube.player(videoID: videoID)

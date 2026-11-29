@@ -249,24 +249,22 @@ struct CleanPlayerView: View {
     private var topBar: some View {
         HStack(spacing: 8) {
             Spacer()
-            if let controller {
+            if let controller, !controller.availableHeights.isEmpty {
                 Menu {
-                    if controller.resolved?.autoHLS != nil {
-                        Button {
-                            Task { await controller.selectAuto() }
-                        } label: {
-                            if controller.currentQuality == nil { Label("Auto", systemImage: "checkmark") } else { Text("Auto") }
-                        }
+                    Button {
+                        Task { await controller.setQuality(nil) }
+                    } label: {
+                        if controller.qualityCap == nil { Label("Auto", systemImage: "checkmark") } else { Text("Auto") }
                     }
-                    ForEach(controller.resolved?.qualities ?? []) { q in
+                    ForEach(controller.availableHeights, id: \.self) { h in
                         Button {
-                            Task { await controller.select(quality: q) }
+                            Task { await controller.setQuality(h) }
                         } label: {
-                            if controller.currentQuality?.id == q.id { Label(q.label, systemImage: "checkmark") } else { Text(q.label) }
+                            if controller.qualityCap == h { Label("\(h)p", systemImage: "checkmark") } else { Text("\(h)p") }
                         }
                     }
                 } label: {
-                    pill(controller.currentQuality?.label ?? "Auto", icon: "sparkles.tv")
+                    pill(controller.qualityCap.map { "\($0)p" } ?? "Auto", icon: "sparkles.tv")
                 }
             }
             Menu {
@@ -500,8 +498,15 @@ struct Scrubber: View {
 enum Orientation {
     @MainActor
     static func set(_ mask: UIInterfaceOrientationMask) {
+        AppDelegate.orientationMask = mask
         guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
-        scene.windows.first?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        scene.windows.forEach { $0.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations() }
+    }
+
+    /// Interface orientation that matches how the phone is physically held.
+    @MainActor
+    static var landscapeMatchingDevice: UIInterfaceOrientationMask {
+        UIDevice.current.orientation == .landscapeRight ? .landscapeLeft : .landscapeRight
     }
 }

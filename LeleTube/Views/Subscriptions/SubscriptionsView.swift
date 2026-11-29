@@ -44,7 +44,6 @@ final class SubscriptionsViewModel: ObservableObject {
 struct SubscriptionsView: View {
     @StateObject private var vm = SubscriptionsViewModel()
     @EnvironmentObject var app: AppState
-    @State private var showSearch = false
 
     var body: some View {
         NavigationStack {
@@ -91,8 +90,7 @@ struct SubscriptionsView: View {
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { LeleTopBar(showSearch: $showSearch) }
-            .navigationDestination(isPresented: $showSearch) { SearchView() }
+            .toolbar { LeleTopBar() }
             .leleRoutes()
         }
         .task { await vm.load() }

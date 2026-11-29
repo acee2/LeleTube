@@ -25,7 +25,6 @@ struct LibraryView: View {
     @EnvironmentObject var downloads: DownloadManager
     @StateObject private var vm = LibraryViewModel()
     @State private var showLogin = false
-    @State private var showSearch = false
 
     var body: some View {
         NavigationStack {
@@ -39,6 +38,10 @@ struct LibraryView: View {
                                        busy: !downloads.active.isEmpty)
                         }
                         if app.isLoggedIn {
+                            Divider().padding(.leading, 56)
+                            NavigationLink { MyVideosView() } label: {
+                                LibraryRow(icon: "play.rectangle.on.rectangle.fill", title: "Your videos")
+                            }
                             Divider().padding(.leading, 56)
                             NavigationLink { HistoryView() } label: { LibraryRow(icon: "clock.arrow.circlepath", title: "History") }
                             Divider().padding(.leading, 56)
@@ -100,8 +103,7 @@ struct LibraryView: View {
             .background(LeleBackground())
             .refreshable { await vm.load(force: true); await app.refreshAccount() }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { LeleTopBar(showSearch: $showSearch) }
-            .navigationDestination(isPresented: $showSearch) { SearchView() }
+            .toolbar { LeleTopBar() }
             .leleRoutes()
             .sheet(isPresented: $showLogin) { LoginView() }
         }

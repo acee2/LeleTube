@@ -3,6 +3,7 @@ import YouTubeKit
 
 @main
 struct LeleTubeApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var app = AppState.shared
     @StateObject private var downloads = DownloadManager.shared
     @StateObject private var player = PlayerController.shared
@@ -16,6 +17,20 @@ struct LeleTubeApp: App {
                 .preferredColorScheme(.dark)
                 .tint(Color.accentColor)
         }
+    }
+}
+
+/// The UI is portrait-only; only the full-screen player rotates.
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    static var orientationMask: UIInterfaceOrientationMask = .portrait
+
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        return true
+    }
+
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        Self.orientationMask
     }
 }
 

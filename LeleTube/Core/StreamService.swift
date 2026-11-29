@@ -1,5 +1,6 @@
 import Foundation
 import StreamKit
+import YouTubeKit
 
 /// One selectable quality (video height) with the URLs needed to play / download it.
 struct QualityOption: Identifiable, Hashable {
@@ -69,6 +70,15 @@ actor StreamService {
         } catch {
             streamError = error
         }
+        // Private videos of the signed-in owner: retry with the account cookies.
+        if streams.isEmpty, let cookies = await MainActor.run(body: { AppState.shared.isLoggedIn ? AppState.shared.model.cookies : nil }) {
+            let authed = YouTube(videoID: videoId, methods: [.local])
+            authed.authCookies = cookies
+            if let s = try? await authed.streams, !s.isEmpty {
+                streams = s
+                streamError = nil
+            }
+        }
         let hls = try? await yt.livestreams.first(where: { $0.streamType == .hls })?.url
 
         // Livestreams (or videos with only HLS): use HLS.
@@ -113,12 +123,33 @@ actor StreamService {
         return resolved
     }
 
+    private var hlsCache: [String: (Date, URL)] = [:]
+    private var hlsInFlight: [String: Task<URL?, Never>] = [:]
+
+    /// HLS manifest from YouTube's iOS client: starts in a moment and keeps buffering while you watch.
+    func hls(videoId: String) async -> URL? {
+        if let e = hlsCache[videoId], Date().timeIntervalSince(e.0) < 60 * 60 * 3 { return e.1 }
+        if let running = hlsInFlight[videoId] { return await running.value }
+        let task = Task<URL?, Never> {
+            let model = await MainActor.run { AppState.shared.model }
+            let infos = try? await YTVideo(videoId: videoId).fetchStreamingInfosThrowing(youtubeModel: model)
+            return infos?.streamingURL
+        }
+        hlsInFlight[videoId] = task
+        let url = await task.value
+        hlsInFlight[videoId] = nil
+        if let url { hlsCache[videoId] = (Date(), url) }
+        return url
+    }
+
     /// Fire-and-forget warm-up, called when the user taps a video.
     nonisolated static func prefetch(_ videoId: String) {
-        Task.detached(priority: .userInitiated) { _ = try? await shared.resolve(videoId: videoId) }
+        Task.detached(priority: .userInitiated) { _ = await shared.hls(videoId: videoId) }
+        Task.detached(priority: .utility) { _ = try? await shared.resolve(videoId: videoId) }
     }
 
     func invalidate(videoId: String) {
         cache[videoId] = nil
+        hlsCache[videoId] = nil
     }
 }

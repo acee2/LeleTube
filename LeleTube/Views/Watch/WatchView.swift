@@ -81,6 +81,7 @@ struct WatchView: View {
     @State private var showTranscript = false
     @State private var showLoginAlert = false
     @State private var fullscreen = false
+    @State private var isVisible = false
     @State private var autoNext: YTVideo?
 
     init(video: YTVideo) {
@@ -125,8 +126,22 @@ struct WatchView: View {
             await player.load(videoId: video.videoId, title: video.title ?? "", author: video.channel?.name ?? "", artwork: video.bestThumbnail, startAt: Double(video.startTime ?? 0))
         }
         .task { await vm.load() }
-        .onDisappear { player.watchScreens -= 1 }
+        .onDisappear {
+            player.watchScreens -= 1
+            isVisible = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            // Rotate the phone → full screen; back to portrait → normal view.
+            guard isVisible || fullscreen, player.currentVideoId == video.videoId else { return }
+            let o = UIDevice.current.orientation
+            if o.isLandscape, !fullscreen {
+                fullscreen = true
+            } else if o == .portrait, fullscreen {
+                fullscreen = false
+            }
+        }
         .onAppear {
+            isVisible = true
             player.watchScreens += 1
             player.currentVideo = video
             player.onFinished = {
@@ -143,7 +158,7 @@ struct WatchView: View {
             .ignoresSafeArea()
             .statusBarHidden()
             .persistentSystemOverlays(.hidden)
-            .onAppear { Orientation.set(.landscapeRight) }
+            .onAppear { Orientation.set(Orientation.landscapeMatchingDevice) }
         }
         .sheet(isPresented: $showDescription) {
             DescriptionSheet(info: vm.info, title: title)

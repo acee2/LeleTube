@@ -5,6 +5,7 @@ enum Route: Hashable {
     case video(YTVideo)
     case channel(id: String, name: String?)
     case playlist(id: String, title: String?)
+    case search
 }
 
 extension YTVideo {
@@ -242,19 +243,16 @@ struct ErrorView: View {
 
 /// Top bar with logo + glass search button.
 struct LeleTopBar: ToolbarContent {
-    @Binding var showSearch: Bool
     var body: some ToolbarContent {
         ToolbarItem(placement: .navigationBarLeading) {
             LeleWordmark()
         }
         ToolbarItem(placement: .navigationBarTrailing) {
-            Button {
-                Haptics.tap()
-                showSearch = true
-            } label: {
+            NavigationLink(value: Route.search) {
                 Image(systemName: "magnifyingglass")
                     .font(.body.weight(.semibold))
             }
+            .simultaneousGesture(TapGesture().onEnded { Haptics.tap() })
         }
     }
 }
@@ -282,6 +280,7 @@ struct RouteDestinations: ViewModifier {
             case .video(let v): WatchView(video: v)
             case .channel(let id, let name): ChannelView(channelId: id, name: name)
             case .playlist(let id, let title): PlaylistView(playlistId: id, title: title)
+            case .search: SearchView()
             }
         }
     }

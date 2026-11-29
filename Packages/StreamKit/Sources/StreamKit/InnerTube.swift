@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import CryptoKit
 
 @available(iOS 13.0, watchOS 6.0, tvOS 13.0, macOS 10.15, *)
 class InnerTube {
@@ -95,6 +96,9 @@ class InnerTube {
     private let apiKey: String
     private let context: Context
     private let headers: [String: String]
+    private let clientType: ClientType
+    /// LeleTube addition: signed-in YouTube cookies, sent only with web clients (lets owners play private videos).
+    private let authCookies: String?
     private let playerParams: String?
     private let encryptedHostFlags: String?
 
@@ -103,7 +107,9 @@ class InnerTube {
     
     private let baseURL = "https://www.youtube.com/youtubei/v1"
     
-    init(client: ClientType = .ios, signatureTimestamp: Int?, ytcfg: Extraction.YtCfg, useOAuth: Bool = false, allowCache: Bool = true) {
+    init(client: ClientType = .ios, signatureTimestamp: Int?, ytcfg: Extraction.YtCfg, useOAuth: Bool = false, allowCache: Bool = true, authCookies: String? = nil) {
+        self.clientType = client
+        self.authCookies = authCookies
         self.context = defaultClients[client]!.context
         self.apiKey = defaultClients[client]!.apiKey
         self.headers = defaultClients[client]!.headers
@@ -175,13 +181,35 @@ class InnerTube {
             request.setValue(value, forHTTPHeaderField: key)
         }
         
-        // TODO: handle oauth auth case again
+        if let authCookies, !authCookies.isEmpty, [.web, .webSafari, .mWeb, .webCreator].contains(clientType) {
+            request.setValue(authCookies, forHTTPHeaderField: "Cookie")
+            if let auth = Self.sapisidHash(cookies: authCookies, origin: "https://www.youtube.com") {
+                request.setValue(auth, forHTTPHeaderField: "Authorization")
+            }
+            request.setValue("https://www.youtube.com", forHTTPHeaderField: "X-Origin")
+            request.setValue("0", forHTTPHeaderField: "X-Goog-AuthUser")
+        }
         
         let (responseData, _) = try await URLSession.shared.data(for: request)
         
         return try JSONDecoder().decode(T.self, from: responseData)
     }
     
+    static func sapisidHash(cookies: String, origin: String) -> String? {
+        var jar: [String: String] = [:]
+        for part in cookies.split(separator: ";") {
+            let kv = part.trimmingCharacters(in: .whitespaces).split(separator: "=", maxSplits: 1)
+            if kv.count == 2 { jar[String(kv[0])] = String(kv[1]) }
+        }
+        guard let sapisid = jar["SAPISID"] ?? jar["__Secure-3PAPISID"] else { return nil }
+        let ts = Int(Date().timeIntervalSince1970)
+        func h(_ key: String) -> String { sha1Hex("\(ts) \(key) \(origin)") }
+        var out = "SAPISIDHASH \(ts)_\(h(sapisid))"
+        if let p1 = jar["__Secure-1PAPISID"] { out += " SAPISID1PHASH \(ts)_\(h(p1))" }
+        if let p3 = jar["__Secure-3PAPISID"] { out += " SAPISID3PHASH \(ts)_\(h(p3))" }
+        return out
+    }
+
     struct VideoInfo: Decodable {
         let playabilityStatus: PlayabilityStatus?
         let streamingData: StreamingData?
@@ -345,4 +373,9 @@ class InnerTube {
         return try await callAPI(endpoint: baseURL + "/get_transcript", query: query, object: baseData)
     }
     
+}
+
+
+func sha1Hex(_ string: String) -> String {
+    Insecure.SHA1.hash(data: Data(string.utf8)).map { String(format: "%02x", $0) }.joined()
 }

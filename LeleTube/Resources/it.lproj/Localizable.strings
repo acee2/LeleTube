@@ -101,3 +101,14 @@
 "Looking for your channel…" = "Cerco il tuo canale…";
 "Start videos automatically" = "Avvia i video automaticamente";
 "Auto" = "Auto";
+"Your videos" = "I tuoi video";
+"Public" = "Pubblico";
+"Unlisted" = "Non in elenco";
+"Private" = "Privato";
+"Scheduled" = "Programmato";
+"Unknown" = "Sconosciuto";
+"No videos here." = "Nessun video qui.";
+"Sign in to see your videos." = "Accedi per vedere i tuoi video.";
+"Couldn't find your channel." = "Non trovo il tuo canale.";
+"YouTube Studio answered with an error (%lld)." = "YouTube Studio ha risposto con un errore (%lld).";
+"views" = "visualizzazioni";
