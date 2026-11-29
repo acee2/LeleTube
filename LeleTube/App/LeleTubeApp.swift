@@ -7,6 +7,7 @@ struct LeleTubeApp: App {
     @StateObject private var app = AppState.shared
     @StateObject private var downloads = DownloadManager.shared
     @StateObject private var player = PlayerController.shared
+    @StateObject private var queue = QueueStore.shared
 
     var body: some Scene {
         WindowGroup {
@@ -14,6 +15,7 @@ struct LeleTubeApp: App {
                 .environmentObject(app)
                 .environmentObject(downloads)
                 .environmentObject(player)
+                .environmentObject(queue)
                 .preferredColorScheme(.dark)
                 .tint(Color.accentColor)
         }

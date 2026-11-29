@@ -172,8 +172,14 @@ struct CleanPlayerView: View {
     var controller: PlayerController?
     var isFullscreen = false
     var onToggleFullscreen: (() -> Void)?
+    /// Swipe down (in full screen) / up (inline) on the video.
+    var onSwipeDown: (() -> Void)?
+    var onSwipeUp: (() -> Void)?
 
     @StateObject private var clock = PlaybackClock()
+    @State private var dragY: CGFloat = 0
+    @State private var localBoost = false
+    @State private var boostEndedAt = Date.distantPast
     @StateObject private var pip = PiPBridge()
     @State private var showControls = true
     @State private var hideTask: Task<Void, Never>?
@@ -187,10 +193,27 @@ struct CleanPlayerView: View {
             Color.black
             PlayerSurface(player: player, gravity: fill ? .resizeAspectFill : .resizeAspect, pip: pip)
 
-            // Gesture layer: single tap toggles controls, double tap seeks.
+            // Gesture layer: tap = controls, double tap = ±10 s, hold = 2x, swipe = full screen in/out.
             HStack(spacing: 0) {
                 tapZone(forward: false)
                 tapZone(forward: true)
+            }
+            .simultaneousGesture(holdGesture)
+            .simultaneousGesture(swipeGesture)
+
+            if isBoosting {
+                HStack(spacing: 6) {
+                    Text("2x")
+                    Image(systemName: "forward.fill")
+                }
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .glassCapsule()
+                .frame(maxHeight: .infinity, alignment: .top)
+                .padding(.top, isFullscreen ? 24 : 12)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+                .allowsHitTesting(false)
             }
 
             if let f = seekFlash {
@@ -223,12 +246,15 @@ struct CleanPlayerView: View {
                 .allowsHitTesting(false)
             }
 
-            if showControls {
+            if showControls && !isBoosting {
                 controls
                     .transition(.opacity)
             }
         }
         .clipped()
+        .scaleEffect(isFullscreen ? 1 - min(max(dragY, 0), 300) / 1200 : 1)
+        .offset(y: isFullscreen ? max(dragY, 0) * 0.6 : 0)
+        .animation(.lele, value: isBoosting)
         .onAppear {
             clock.attach(player)
             scheduleHide()
@@ -328,7 +354,7 @@ struct CleanPlayerView: View {
                 }
             }
             Menu {
-                ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0], id: \.self) { (r: Double) in
+                ForEach([0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0, 5.0], id: \.self) { (r: Double) in
                     Button {
                         setRate(Float(r))
                     } label: {
@@ -353,6 +379,14 @@ struct CleanPlayerView: View {
                 Text(Self.format(scrubbing ?? clock.current))
                 Text("/").opacity(0.6)
                 Text(Self.format(clock.duration)).opacity(0.75)
+                if let ch = currentChapter {
+                    Text("·").opacity(0.6)
+                    Text(ch.title)
+                        .lineLimit(1)
+                        .opacity(0.9)
+                        .id(ch.start)
+                        .transition(.opacity)
+                }
                 Spacer()
                 if isFullscreen {
                     smallButton(fill ? "rectangle.compress.vertical" : "rectangle.expand.vertical") {
@@ -369,6 +403,7 @@ struct CleanPlayerView: View {
             Scrubber(value: scrubbing ?? clock.current,
                      buffered: clock.buffered,
                      duration: max(clock.duration, 0.1),
+                     chapters: controller?.chapters.map(\.start) ?? [],
                      onChanged: { v in scrubbing = v; keepControls() },
                      onEnded: { v in
                         player.seek(to: CMTime(seconds: v, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
@@ -376,6 +411,57 @@ struct CleanPlayerView: View {
                         scrubbing = nil
                         scheduleHide()
                      })
+        }
+    }
+
+    // MARK: Gestures
+
+    private var isBoosting: Bool { controller?.boosting ?? localBoost }
+
+    private var holdGesture: some Gesture {
+        LongPressGesture(minimumDuration: 0.45)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onChanged { value in
+                if case .second(true, _) = value, !isBoosting, clock.isPlaying {
+                    setBoost(true)
+                }
+            }
+            .onEnded { _ in
+                if isBoosting {
+                    setBoost(false)
+                    boostEndedAt = Date()
+                }
+            }
+    }
+
+    private var swipeGesture: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onChanged { g in
+                guard !isBoosting, abs(g.translation.height) > abs(g.translation.width) else { return }
+                if isFullscreen, onSwipeDown != nil { dragY = g.translation.height }
+            }
+            .onEnded { g in
+                defer { withAnimation(.lele) { dragY = 0 } }
+                guard !isBoosting, abs(g.translation.height) > abs(g.translation.width) * 1.3 else { return }
+                let dy = g.translation.height
+                let fling = g.predictedEndTranslation.height
+                if isFullscreen, dy > 90 || fling > 260 {
+                    Haptics.soft()
+                    onSwipeDown?()
+                } else if !isFullscreen, dy < -60 || fling < -220 {
+                    Haptics.soft()
+                    onSwipeUp?()
+                }
+            }
+    }
+
+    private func setBoost(_ on: Bool) {
+        if let controller {
+            controller.setBoost(on)
+        } else {
+            localBoost = on
+            player.rate = on ? max(2, localRate) : localRate
+            if on { Haptics.soft() }
         }
     }
 
@@ -394,6 +480,8 @@ struct CleanPlayerView: View {
                 }
             }
             .onTapGesture {
+                // A finger lifted after a 2x hold is not a tap.
+                guard Date().timeIntervalSince(boostEndedAt) > 0.3 else { return }
                 withAnimation(.lele) { showControls.toggle() }
                 if showControls { scheduleHide() }
             }
@@ -438,6 +526,12 @@ struct CleanPlayerView: View {
         .padding(.horizontal, 11)
         .frame(height: 34)
         .glassCapsule(interactive: true)
+    }
+
+    private var currentChapter: PlayerChapter? {
+        guard let chapters = controller?.chapters, !chapters.isEmpty else { return nil }
+        let t = scrubbing ?? clock.current
+        return chapters.last(where: { $0.start <= t })
     }
 
     // MARK: Actions
@@ -507,11 +601,12 @@ struct SeekBubble: View {
     }
 }
 
-/// Thin scrubber that grows while dragging.
+/// Thin YouTube-style progress bar: slim track, big touch area, chapter gaps, time bubble while dragging.
 struct Scrubber: View {
     let value: Double
     let buffered: Double
     let duration: Double
+    var chapters: [Double] = []
     let onChanged: (Double) -> Void
     let onEnded: (Double) -> Void
     @State private var dragging = false
@@ -521,25 +616,38 @@ struct Scrubber: View {
             let w = max(geo.size.width, 1)
             let p = CGFloat(min(max(value / duration, 0), 1))
             let b = CGFloat(min(max(buffered / duration, 0), 1))
+            let trackH: CGFloat = dragging ? 6 : 3
             ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.22))
-                Capsule().fill(.white.opacity(0.35)).frame(width: w * b)
+                Capsule().fill(.white.opacity(0.25))
+                Capsule().fill(.white.opacity(0.4)).frame(width: w * b)
                 Capsule().fill(Color.white).frame(width: w * p)
             }
-            .frame(height: dragging ? 7 : 4)
+            .frame(height: trackH)
+            .mask(chapterMask(width: w, height: trackH))
             .overlay(alignment: .leading) {
                 Circle()
                     .fill(.white)
-                    .frame(width: dragging ? 18 : 12, height: dragging ? 18 : 12)
-                    .shadow(color: .black.opacity(0.4), radius: 4)
-                    .offset(x: w * p - (dragging ? 9 : 6))
+                    .frame(width: dragging ? 20 : 11, height: dragging ? 20 : 11)
+                    .shadow(color: .black.opacity(0.35), radius: 4)
+                    .offset(x: w * p - (dragging ? 10 : 5.5))
+            }
+            .overlay(alignment: .topLeading) {
+                if dragging {
+                    Text(CleanPlayerView.format(value))
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .glassCapsule()
+                        .fixedSize()
+                        .offset(x: min(max(w * p - 30, 0), w - 60), y: -38)
+                        .transition(.opacity)
+                }
             }
             .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
+            .contentShape(Rectangle())          // whole 36 pt tall strip is touchable
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { g in
-                        if !dragging { dragging = true }
+                        if !dragging { dragging = true; Haptics.tap() }
                         onChanged(Double(min(max(g.location.x / w, 0), 1)) * duration)
                     }
                     .onEnded { g in
@@ -548,8 +656,22 @@ struct Scrubber: View {
                     }
             )
         }
-        .frame(height: 22)
+        .frame(height: 36)
         .animation(.leleSnappy, value: dragging)
+    }
+
+    /// Small gaps in the bar at each chapter start, like YouTube.
+    private func chapterMask(width w: CGFloat, height h: CGFloat) -> some View {
+        Canvas { ctx, size in
+            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.white))
+            guard duration > 0 else { return }
+            for c in chapters where c > 0.5 && c < duration - 0.5 {
+                let x = CGFloat(c / duration) * size.width
+                ctx.blendMode = .clear
+                ctx.fill(Path(CGRect(x: x - 1.25, y: 0, width: 2.5, height: size.height)), with: .color(.black))
+            }
+        }
+        .frame(width: w, height: h)
     }
 }
 

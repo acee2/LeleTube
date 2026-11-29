@@ -167,6 +167,7 @@ struct HomeView: View {
                         }
                         .buttonStyle(.pressable)
                         .simultaneousGesture(TapGesture().onEnded { StreamService.prefetch(v.videoId) })
+                        .videoContextMenu(v)
                         .transition(.opacity.combined(with: .offset(y: 12)))
                         .task { await vm.loadMoreIfNeeded(current: v) }
                     }

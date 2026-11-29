@@ -81,6 +81,7 @@ struct SubscriptionsView: View {
                                 NavigationLink(value: Route.video(v)) { VideoCard(video: v) }
                                     .buttonStyle(.pressable)
                                     .simultaneousGesture(TapGesture().onEnded { StreamService.prefetch(v.videoId) })
+                                    .videoContextMenu(v)
                                     .task { await vm.loadMore(index: i) }
                             }
                         }

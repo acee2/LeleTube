@@ -61,6 +61,7 @@ struct VideoCard: View {
             Thumb(url: video.bestThumbnail)
                 .aspectRatio(16 / 9, contentMode: .fill)
                 .frame(maxWidth: .infinity)
+                .overlay(alignment: .bottom) { WatchedBar(videoId: video.videoId) }
                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .overlay(alignment: .bottomTrailing) {
                     if let len = video.timeLength, !len.isEmpty {
@@ -98,6 +99,7 @@ struct VideoRow: View {
         HStack(alignment: .top, spacing: 12) {
             Thumb(url: video.bestThumbnail)
                 .frame(width: 164, height: 92)
+                .overlay(alignment: .bottom) { WatchedBar(videoId: video.videoId) }
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(alignment: .bottomTrailing) {
                     if let len = video.timeLength, !len.isEmpty {
@@ -199,6 +201,8 @@ struct ResultLink: View {
                 if big { VideoCard(video: v) } else { VideoRow(video: v) }
             }
             .buttonStyle(.pressable)
+            .videoContextMenu(v)
+            .simultaneousGesture(TapGesture().onEnded { StreamService.prefetch(v.videoId) })
         } else if let c = result as? YTChannel {
             NavigationLink(value: Route.channel(id: c.channelId, name: c.name)) {
                 ChannelRow(channel: c)

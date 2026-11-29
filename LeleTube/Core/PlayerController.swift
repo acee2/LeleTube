@@ -41,6 +41,11 @@ final class PlayerController: ObservableObject {
     private var userPickedAudio = false
     private var pendingAudioLanguage: String?
     private var dashLoader: DashHLSLoader?
+    private var resumeToken: Any?
+    /// Chapters of the current video (for the progress bar).
+    @Published var chapters: [PlayerChapter] = []
+    /// True while the screen is held down (temporary 2x).
+    @Published private(set) var boosting = false
     private var isDash = false
 
     var title: String = ""
@@ -84,7 +89,12 @@ final class PlayerController: ObservableObject {
             Task { @MainActor in
                 self?.isPlaying = playing
                 self?.refreshNowPlaying()
+                if !playing { self?.saveResume() }
             }
+        }
+        // Remember the position every few seconds ("continue where you left off").
+        resumeToken = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 1), queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.saveResume() }
         }
     }
 
@@ -100,8 +110,17 @@ final class PlayerController: ObservableObject {
         case streams(ResolvedStreams)
     }
 
-    func load(videoId: String, title: String, author: String, artwork: URL?, startAt: Double = 0) async {
+    func saveResume() {
+        guard let id = currentVideoId, let item = player.currentItem, item.status == .readyToPlay else { return }
+        ResumeStore.save(videoId: id, time: player.currentTime().seconds, duration: item.duration.seconds)
+    }
+
+    func load(videoId: String, title: String, author: String, artwork: URL?, startAt requestedStart: Double = 0) async {
         if currentVideoId == videoId, player.currentItem != nil { return }
+        saveResume()
+        let startAt = requestedStart > 0 ? requestedStart : (ResumeStore.position(videoId: videoId) ?? 0)
+        chapters = []
+        boosting = false
         let token = UUID()
         loadToken = token
         currentVideoId = videoId
@@ -280,6 +299,7 @@ final class PlayerController: ObservableObject {
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
+                if let id = self.currentVideoId { ResumeStore.clear(videoId: id) }
                 self.onFinished?()
                 if Prefs.autoplay { self.playNext() }
             }
@@ -341,6 +361,18 @@ final class PlayerController: ObservableObject {
         }
     }
 
+    /// Hold-to-speed-up (2x while the finger is down).
+    func setBoost(_ on: Bool) {
+        guard on != boosting else { return }
+        boosting = on
+        if on {
+            player.rate = max(2, rate)
+            Haptics.soft()
+        } else {
+            player.rate = rate
+        }
+    }
+
     func togglePlay() {
         if player.rate == 0 { player.playImmediately(atRate: rate) } else { player.pause() }
     }
@@ -357,9 +389,15 @@ final class PlayerController: ObservableObject {
 
     // MARK: Queue
 
-    var hasNext: Bool { !upNext.isEmpty }
+    var hasNext: Bool { !upNext.isEmpty || !QueueStore.shared.videos.isEmpty }
 
     func playNext() {
+        saveResume()
+        if let queued = QueueStore.shared.popFirst() {
+            if let cur = currentVideo { history.append(cur) }
+            start(queued)
+            return
+        }
         guard let next = upNext.first else { return }
         if let cur = currentVideo { history.append(cur) }
         start(next)
@@ -496,7 +534,7 @@ final class PlayerController: ObservableObject {
         center.skipBackwardCommand.isEnabled = false
         center.nextTrackCommand.isEnabled = true
         center.nextTrackCommand.addTarget { [weak self] _ in
-            guard let self, !self.upNext.isEmpty else { return .noSuchContent }
+            guard let self, self.hasNext else { return .noSuchContent }
             self.playNext(); return .success
         }
         center.previousTrackCommand.isEnabled = true
@@ -547,4 +585,9 @@ struct AudioChoice: Identifiable, Hashable {
     let id: String
     let name: String
     let languageCode: String?
+}
+
+struct PlayerChapter: Hashable {
+    let start: Double
+    let title: String
 }

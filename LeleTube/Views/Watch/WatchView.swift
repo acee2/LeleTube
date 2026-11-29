@@ -9,6 +9,7 @@ final class WatchViewModel: ObservableObject {
     @Published var related: [any YTSearchResult] = []
     @Published var likeStatus: YTLikeStatus?
     @Published var subscribed: Bool?
+    @Published var dislikes: Int?
     @Published var infoError: String?
     private var loadingMoreRelated = false
 
@@ -16,6 +17,11 @@ final class WatchViewModel: ObservableObject {
 
     func load() async {
         guard info == nil else { return }
+        Task {
+            if let v = await DislikeService.votes(videoId: video.videoId), let d = v.dislikes {
+                withAnimation(.lele) { dislikes = d }
+            }
+        }
         do {
             let i = try await video.fetchMoreInfosThrowing(youtubeModel: AppState.shared.model)
             info = i
@@ -81,6 +87,9 @@ struct WatchView: View {
     @State private var showTranscript = false
     @State private var showLoginAlert = false
     @State private var fullscreen = false
+    @State private var showQueue = false
+    @Namespace private var playerNS
+    @EnvironmentObject var queue: QueueStore
     @State private var isVisible = false
     @State private var autoNext: YTVideo?
 
@@ -102,6 +111,20 @@ struct WatchView: View {
                     channelBar
                     actionsBar
                     commentsTeaser
+                    if !queue.videos.isEmpty {
+                        HStack {
+                            Text("Your queue").font(.system(.headline, design: .rounded))
+                            Text("\(queue.videos.count)").foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Edit") { showQueue = true }.font(.subheadline.weight(.semibold))
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 18)
+                        ForEach(queue.videos.prefix(3), id: \.videoId) { v in
+                            NavigationLink(value: Route.video(v)) { VideoRow(video: v) }
+                                .buttonStyle(.pressable)
+                        }
+                    }
                     if !vm.related.isEmpty {
                         Text("Up next")
                             .font(.system(.headline, design: .rounded))
@@ -135,9 +158,9 @@ struct WatchView: View {
             guard isVisible || fullscreen, player.currentVideoId == video.videoId else { return }
             let o = UIDevice.current.orientation
             if o.isLandscape, !fullscreen {
-                fullscreen = true
+                enterFullscreen()
             } else if o == .portrait, fullscreen {
-                fullscreen = false
+                exitFullscreen()
             }
         }
         .onAppear {
@@ -145,6 +168,13 @@ struct WatchView: View {
             player.watchScreens += 1
             player.currentVideo = video
             player.upNext = vm.related.compactMap { $0 as? YTVideo }
+        }
+        .onChange(of: vm.info == nil) { _ in
+            guard player.currentVideoId == video.videoId else { return }
+            player.chapters = (vm.info?.chapters ?? []).compactMap { c in
+                guard let s = c.startTimeSeconds else { return nil }
+                return PlayerChapter(start: Double(s), title: c.title ?? "")
+            }
         }
         .onChange(of: vm.related.count) { _ in
             if isVisible, player.currentVideo?.videoId == video.videoId {
@@ -159,15 +189,20 @@ struct WatchView: View {
         .navigationDestination(isPresented: Binding(get: { autoNext != nil }, set: { if !$0 { autoNext = nil } })) {
             if let next = autoNext { WatchView(video: next) }
         }
-        .fullScreenCover(isPresented: $fullscreen, onDismiss: { Orientation.set(.portrait) }) {
-            CleanPlayerView(player: player.player, controller: player, isFullscreen: true) {
-                fullscreen = false
+        .overlay {
+            if fullscreen {
+                CleanPlayerView(player: player.player, controller: player, isFullscreen: true,
+                                onToggleFullscreen: { exitFullscreen() },
+                                onSwipeDown: { exitFullscreen() })
+                    .matchedGeometryEffect(id: "player", in: playerNS)
+                    .ignoresSafeArea()
+                    .zIndex(10)
+                    .transition(.identity)
             }
-            .ignoresSafeArea()
-            .statusBarHidden()
-            .persistentSystemOverlays(.hidden)
-            .onAppear { Orientation.set(Orientation.landscapeMatchingDevice) }
         }
+        .toolbar(fullscreen ? .hidden : .visible, for: .navigationBar)
+        .statusBarHidden(fullscreen)
+        .persistentSystemOverlays(fullscreen ? .hidden : .automatic)
         .sheet(isPresented: $showDescription) {
             DescriptionSheet(info: vm.info, title: title)
                 .presentationDetents([.medium, .large])
@@ -185,6 +220,11 @@ struct WatchView: View {
         }
         .sheet(isPresented: $showSave) {
             SaveToPlaylistSheet(video: video)
+                .presentationDetents([.medium, .large])
+                .sheetGlass()
+        }
+        .sheet(isPresented: $showQueue) {
+            NavigationStack { QueueView() }
                 .presentationDetents([.medium, .large])
                 .sheetGlass()
         }
@@ -206,9 +246,10 @@ struct WatchView: View {
         ZStack {
             Color.black
             if player.currentVideoId == video.videoId, !fullscreen {
-                CleanPlayerView(player: player.player, controller: player) {
-                    fullscreen = true
-                }
+                CleanPlayerView(player: player.player, controller: player,
+                                onToggleFullscreen: { enterFullscreen() },
+                                onSwipeUp: { enterFullscreen() })
+                    .matchedGeometryEffect(id: "player", in: playerNS)
             } else {
                 Thumb(url: video.bestThumbnail).opacity(0.6)
             }
@@ -230,6 +271,21 @@ struct WatchView: View {
         }
         .aspectRatio(16 / 9, contentMode: .fit)
         .frame(maxWidth: .infinity)
+    }
+
+    // MARK: Full screen (animated: the player grows while the screen rotates)
+
+    private func enterFullscreen() {
+        guard !fullscreen else { return }
+        Haptics.soft()
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.88)) { fullscreen = true }
+        Orientation.set(Orientation.landscapeMatchingDevice)
+    }
+
+    private func exitFullscreen() {
+        guard fullscreen else { return }
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.88)) { fullscreen = false }
+        Orientation.set(.portrait)
     }
 
     // MARK: Info
@@ -304,14 +360,21 @@ struct WatchView: View {
                         Haptics.soft()
                         Task { await vm.toggleDislike() }
                     } label: {
-                        Image(systemName: vm.likeStatus == .disliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
-                            .padding(.leading, 11).padding(.trailing, 15).padding(.vertical, 10)
+                        HStack(spacing: 6) {
+                            Image(systemName: vm.likeStatus == .disliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+                            if let d = vm.dislikes { Text(DislikeService.short(d)).transition(.opacity) }
+                        }
+                        .padding(.leading, 11).padding(.trailing, 15).padding(.vertical, 10)
                     }
                 }
                 .buttonStyle(.pressable)
                 .glassCapsule(interactive: true)
 
                 Chip(title: "Download", icon: "arrow.down.circle.fill", highlighted: true) { showDownload = true }
+                Chip(title: queue.contains(video) ? "In queue" : "Add to queue",
+                     icon: queue.contains(video) ? "text.badge.checkmark" : "text.badge.plus") {
+                    if queue.contains(video) { showQueue = true } else { queue.add(video) }
+                }
                 Chip(title: "Transcript", icon: "text.quote") { showTranscript = true }
                 ShareLink(item: URL(string: "https://youtu.be/\(video.videoId)")!) {
                     Label("Share", systemImage: "arrowshape.turn.up.right")

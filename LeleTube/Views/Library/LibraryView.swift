@@ -23,6 +23,7 @@ final class LibraryViewModel: ObservableObject {
 struct LibraryView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var downloads: DownloadManager
+    @EnvironmentObject var queue: QueueStore
     @StateObject private var vm = LibraryViewModel()
     @State private var showLogin = false
 
@@ -41,6 +42,11 @@ struct LibraryView: View {
                             Divider().padding(.leading, 56)
                             NavigationLink { MyVideosView() } label: {
                                 LibraryRow(icon: "play.rectangle.on.rectangle.fill", title: "Your videos")
+                            }
+                            Divider().padding(.leading, 56)
+                            NavigationLink { QueueView() } label: {
+                                LibraryRow(icon: "text.line.first.and.arrowtriangle.forward", title: "Queue",
+                                           trailing: queue.videos.isEmpty ? nil : "\(queue.videos.count)")
                             }
                             Divider().padding(.leading, 56)
                             NavigationLink { HistoryView() } label: { LibraryRow(icon: "clock.arrow.circlepath", title: "History") }

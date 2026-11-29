@@ -120,3 +120,13 @@
 "iPhone language" = "Lingua dell'iPhone";
 "Language" = "Lingua";
 "Dubbed videos (for example the big creators who publish in many languages) play in this language when available." = "I video doppiati (ad esempio i grandi creator che pubblicano in più lingue) partono in questa lingua quando disponibile.";
+"In queue" = "In coda";
+"Add to queue" = "Aggiungi alla coda";
+"Your queue" = "La tua coda";
+"Edit" = "Modifica";
+"Queue" = "Coda";
+"Your queue is empty" = "La coda è vuota";
+"Tap “Add to queue” under a video, or long-press any thumbnail." = "Tocca “Aggiungi alla coda” sotto un video, oppure tieni premuta una miniatura.";
+"Clear queue" = "Svuota la coda";
+"Play next" = "Riproduci dopo";
+"Remove from queue" = "Togli dalla coda";
