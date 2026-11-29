@@ -148,27 +148,27 @@ struct WatchView: View {
         .sheet(isPresented: $showDescription) {
             DescriptionSheet(info: vm.info, title: title)
                 .presentationDetents([.medium, .large])
-                .presentationBackground(.ultraThinMaterial)
+                .sheetGlass()
         }
         .sheet(isPresented: $showComments) {
             CommentsSheet(token: vm.info?.commentsContinuationToken, count: vm.info?.commentsCount)
                 .presentationDetents([.medium, .large])
-                .presentationBackground(.ultraThinMaterial)
+                .sheetGlass()
         }
         .sheet(isPresented: $showDownload) {
             DownloadSheet(video: video, title: title, channel: channelName)
                 .presentationDetents([.medium, .large])
-                .presentationBackground(.ultraThinMaterial)
+                .sheetGlass()
         }
         .sheet(isPresented: $showSave) {
             SaveToPlaylistSheet(video: video)
                 .presentationDetents([.medium, .large])
-                .presentationBackground(.ultraThinMaterial)
+                .sheetGlass()
         }
         .sheet(isPresented: $showTranscript) {
             TranscriptSheet(video: video, title: title)
                 .presentationDetents([.medium, .large])
-                .presentationBackground(.ultraThinMaterial)
+                .sheetGlass()
         }
         .alert("Sign in required", isPresented: $showLoginAlert) {
             Button("OK", role: .cancel) {}

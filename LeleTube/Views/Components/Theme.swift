@@ -141,3 +141,16 @@ struct GlassIconButton: View {
         .glassCircle()
     }
 }
+
+extension View {
+    /// Translucent sheet background where available (iOS 16.4+).
+    @ViewBuilder
+    func sheetGlass() -> some View {
+        if #available(iOS 16.4, *) {
+            self.presentationBackground(.ultraThinMaterial)
+                .presentationCornerRadius(32)
+        } else {
+            self
+        }
+    }
+}
